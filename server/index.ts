@@ -24,7 +24,7 @@ import type {
 export const apiRouter = express.Router();
 
 apiRouter.get('/health', (_req, res) => {
-  res.json({ ok: true, service: 'ZynqFlow Studio Toolchain Backend' });
+  res.json({ ok: true, service: 'ZYNQ Programmable Studio Toolchain Backend' });
 });
 
 apiRouter.get('/toolchain/status', (_req, res) => {

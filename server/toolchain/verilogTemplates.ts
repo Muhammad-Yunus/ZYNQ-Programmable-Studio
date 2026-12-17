@@ -44,7 +44,7 @@ function renderStandardAxisFilterRtl(
 ): string {
   const assocBuses = [inBus, outBus, extraAssocBusIf].filter(Boolean).join(':');
   return `// ============================================================================
-// ZynqFlow Studio — Synthesizable Verilog-2001 RTL Module
+// ZYNQ Programmable Studio — Synthesizable Verilog-2001 RTL Module
 // Module: ${moduleName}.v (${description})
 // Target: Xilinx Zynq-7010 (EBAZ4205 xc7z010clg400-1)
 // ============================================================================
@@ -92,7 +92,7 @@ function generateRtlForModule(moduleName: string): string {
   switch (moduleName) {
     case 'adc_lvds_capture':
       return `// ============================================================================
-// ZynqFlow Studio — 16-bit IQ LVDS ADC Capture (EBAZ4205 DATA1 F19/F20)
+// ZYNQ Programmable Studio — 16-bit IQ LVDS ADC Capture (EBAZ4205 DATA1 F19/F20)
 // Module: adc_lvds_capture.v
 // ============================================================================
 \`timescale 1ns / 1ps
@@ -154,7 +154,7 @@ endmodule
 
     case 'adc_dual_iddr':
       return `// ============================================================================
-// ZynqFlow Studio — Dual-Channel IDDR ADC Capture
+// ZYNQ Programmable Studio — Dual-Channel IDDR ADC Capture
 // Module: adc_dual_iddr.v
 // ============================================================================
 \`timescale 1ns / 1ps
@@ -216,7 +216,7 @@ endmodule
 
     case 'dac_oddr_tx':
       return `// ============================================================================
-// ZynqFlow Studio — High-Speed ODDR DAC Transmitter
+// ZYNQ Programmable Studio — High-Speed ODDR DAC Transmitter
 // Module: dac_oddr_tx.v
 // ============================================================================
 \`timescale 1ns / 1ps
@@ -272,7 +272,7 @@ endmodule
 
     case 'ebaz_emio_gmii':
       return `// ============================================================================
-// ZynqFlow Studio — EBAZ4205 EMIO Ethernet MII-to-GMII 4-bit PHY Bridge
+// ZYNQ Programmable Studio — EBAZ4205 EMIO Ethernet MII-to-GMII 4-bit PHY Bridge
 // Maps PS7 ENET0 EMIO GMII signals to EBAZ4205 onboard IP101GA PHY pins
 // ============================================================================
 \`timescale 1ns / 1ps
@@ -311,7 +311,7 @@ endmodule
 
     case 'axi_pwm_6ch':
       return `// ============================================================================
-// ZynqFlow Studio — 6-Channel Hardware PWM Generator (AXI4-Lite)
+// ZYNQ Programmable Studio — 6-Channel Hardware PWM Generator (AXI4-Lite)
 // Module: axi_pwm_6ch.v
 // ============================================================================
 \`timescale 1ns / 1ps
@@ -390,7 +390,7 @@ endmodule
 
     case 'pdm_cic_decim':
       return `// ============================================================================
-// ZynqFlow Studio — PDM Microphone CIC Decimation Filter (64x)
+// ZYNQ Programmable Studio — PDM Microphone CIC Decimation Filter (64x)
 // Module: pdm_cic_decim.v
 // ============================================================================
 \`timescale 1ns / 1ps
@@ -452,7 +452,7 @@ endmodule
 
     case 'rgb2dvi_tmds':
       return `// ============================================================================
-// ZynqFlow Studio — RGB-to-DVI / HDMI TMDS Serializer Wrapper
+// ZYNQ Programmable Studio — RGB-to-DVI / HDMI TMDS Serializer Wrapper
 // Module: rgb2dvi_tmds.v
 // ============================================================================
 \`timescale 1ns / 1ps
@@ -502,7 +502,7 @@ endmodule
     case 'tdm_audio_8ch':
     case 'dvp_cam_capture':
       return `// ============================================================================
-// ZynqFlow Studio — Source AXI4-Stream Capture Module (${moduleName}.v)
+// ZYNQ Programmable Studio — Source AXI4-Stream Capture Module (${moduleName}.v)
 // ============================================================================
 \`timescale 1ns / 1ps
 

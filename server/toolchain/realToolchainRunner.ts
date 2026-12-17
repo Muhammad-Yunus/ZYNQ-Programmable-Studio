@@ -336,7 +336,7 @@ export async function runRealVitisBuild(buildId: number, projectId: number) {
     const status = getLocalToolchainStatus();
     if (!status.tools.xsct.available || !status.tools.xsct.path) {
       append(`[ERROR] Xilinx XSCT / Vitis CLI ('xsct') was not found on this machine.`);
-      append(`[HINT] Source <Xilinx>/Vitis/2023.2/settings64.sh or set XSCT_BIN before starting ZynqFlow Studio.`);
+      append(`[HINT] Source <Xilinx>/Vitis/2023.2/settings64.sh or set XSCT_BIN before starting ZYNQ Programmable Studio.`);
       const durationMs = Date.now() - startedAt;
       db.update(buildRuns)
         .set({ status: 'failed', durationMs, logsText: logLines.join('\n') })

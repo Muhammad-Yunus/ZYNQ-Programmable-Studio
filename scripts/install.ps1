@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  ZynqFlow Studio - Full Windows Local Installer & Xilinx Vivado/Vitis Auto-Discovery
+  ZYNQ Programmable Studio - Full Windows Local Installer & Xilinx Vivado/Vitis Auto-Discovery
 .DESCRIPTION
   Installs all Node.js dependencies, verifies native better-sqlite3 & SQLite schema,
   automatically discovers Xilinx Vivado, Vitis (xsct, vitis, bootgen) and arm-none-eabi-gcc
@@ -13,7 +13,7 @@ $RootDir = Split-Path -Parent $PSScriptRoot
 Set-Location $RootDir
 
 Write-Host "==============================================================" -ForegroundColor Cyan
-Write-Host "  ZynqFlow Studio - Windows Dependency & Toolchain Setup" -ForegroundColor Cyan
+Write-Host "  ZYNQ Programmable Studio - Windows Dependency & Toolchain Setup" -ForegroundColor Cyan
 Write-Host "==============================================================" -ForegroundColor Cyan
 
 # 1. Check Node.js >= 20 & npm

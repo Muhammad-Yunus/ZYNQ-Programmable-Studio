@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # ==============================================================================
-# ZynqFlow Studio — Full Local Installer & Xilinx Vivado/Vitis Auto-Discovery
+# ZYNQ Programmable Studio — Full Local Installer & Xilinx Vivado/Vitis Auto-Discovery
 # Supports: Ubuntu / Debian / Arch / Fedora / macOS / WSL2
 # ==============================================================================
 
@@ -22,7 +22,7 @@ log_warn()  { echo -e "${YELLOW}[WARN]${NC}  $*"; }
 log_err()   { echo -e "${RED}[ERR]${NC}   $*"; }
 
 echo -e "${BOLD}==============================================================${NC}"
-echo -e "${BOLD}  ZynqFlow Studio — Full Dependency & Toolchain Setup${NC}"
+echo -e "${BOLD}  ZYNQ Programmable Studio — Full Dependency & Toolchain Setup${NC}"
 echo -e "${BOLD}==============================================================${NC}"
 
 # ------------------------------------------------------------------------------

@@ -474,7 +474,7 @@ export function generateVivadoTcl(
     .join('\n');
 
   return `# ==============================================================================
-# ZynqFlow Studio — Vivado Block Design TCL Script (Real Build Ready)
+# ZYNQ Programmable Studio — Vivado Block Design TCL Script (Real Build Ready)
 # Project: ${project.name}
 # Target:  EBAZ4205 (xc7z010clg400-1) | OS: ${project.osType}
 # Domain Split: ${plNodes.length} PL Cells (${rtlFiles.length} Custom RTL) | ${psNodes.length} PS Modules
@@ -552,7 +552,7 @@ wait_on_run impl_1
 file mkdir ./build
 file copy -force ./vivado_proj/$proj_name.runs/impl_1/design_1_wrapper.bit ./build/${projSafe}.bit
 write_hw_platform -fixed -include_bit -force -file ./build/${projSafe}.xsa
-puts "ZynqFlow: Bitstream ./build/${projSafe}.bit and XSA exported successfully."
+puts "ZYNQ Programmable Studio: Bitstream ./build/${projSafe}.bit and XSA exported successfully."
 `;
 }
 
@@ -564,7 +564,7 @@ export function generateXdc(
   const hasEmioGmii = nodes.some((n) => n.type === 'emio_gmii');
   const lines: string[] = [
     `# ==============================================================================`,
-    `# ZynqFlow Studio — EBAZ4205 (XC7Z010-CLG400) Physical Pin Constraints`,
+    `# ZYNQ Programmable Studio — EBAZ4205 (XC7Z010-CLG400) Physical Pin Constraints`,
     `# Project: ${project.name} | Clock: ${project.clockFreqMhz} MHz`,
     `# ==============================================================================`,
     ``,
@@ -806,7 +806,7 @@ int main(void) {
 export function generateVitisTcl(project: ProjectRecord): string {
   const projSafe = sanitizeId(project.name);
   return `# ==============================================================================
-# ZynqFlow Studio — Vitis / XSCT FreeRTOS + BOOT.BIN Build Script
+# ZYNQ Programmable Studio — Vitis / XSCT FreeRTOS + BOOT.BIN Build Script
 # Project: ${project.name} | Board: EBAZ4205 (ps7_cortexa9_0)
 # ==============================================================================
 
@@ -845,14 +845,14 @@ puts $bif_fp "  ./build/ebaz_freertos.elf"
 puts $bif_fp "}"
 close $bif_fp
 
-puts "ZynqFlow: ELF built at ./build/ebaz_freertos.elf"
+puts "ZYNQ Programmable Studio: ELF built at ./build/ebaz_freertos.elf"
 `;
 }
 
 export function generateFlashJtagTcl(project: ProjectRecord): string {
   const projSafe = sanitizeId(project.name);
   return `# ==============================================================================
-# ZynqFlow Studio — XSCT JTAG Hardware Deployment Script (EBAZ4205 FreeRTOS)
+# ZYNQ Programmable Studio — XSCT JTAG Hardware Deployment Script (EBAZ4205 FreeRTOS)
 # Usage: xsct flash_jtag.tcl
 # ==============================================================================
 
@@ -874,13 +874,13 @@ ps7_post_config
 # 3. Load & Run FreeRTOS Firmware on Cortex-A9 Core 0
 dow ./build/ebaz_freertos.elf
 con
-puts "ZynqFlow: EBAZ4205 PL programmed and FreeRTOS running via JTAG."
+puts "ZYNQ Programmable Studio: EBAZ4205 PL programmed and FreeRTOS running via JTAG."
 `;
 }
 
 export function generateMakefile(project: ProjectRecord): string {
   const projSafe = sanitizeId(project.name);
-  return `# ZynqFlow Studio — Cross-Compile Makefile (EBAZ4205 Cortex-A9 NEON)
+  return `# ZYNQ Programmable Studio — Cross-Compile Makefile (EBAZ4205 Cortex-A9 NEON)
 CC      = arm-none-eabi-gcc
 LD      = arm-none-eabi-gcc
 SIZE    = arm-none-eabi-size

@@ -342,7 +342,7 @@ export default function StudioEditor() {
   if (loading || !project || !codegen) {
     return (
       <div className="h-screen flex items-center justify-center bg-[#F8F9FB]">
-        <Spinner label="Opening ZynqFlow Studio workspace..." />
+        <Spinner label="Opening ZYNQ Programmable Studio workspace..." />
       </div>
     );
   }

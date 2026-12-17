@@ -1,12 +1,12 @@
 <div align="center">
 
-# ZynqFlow Studio
+# ZYNQ Programmable Studio
 
 **Visual FPGA Hardware & FreeRTOS Firmware IDE for Xilinx Zynq-7010 (`EBAZ4205`)**
 
 Design PL bitstreams, wire AXI-Stream/MM & FreeRTOS PS tasks with smooth Bezier schematics, inspect interactive EBAZ4205 pinouts, synthesize Verilog + Vivado TCL/XDC, compile FreeRTOS ELF binaries via Vitis XSCT, and deploy over JTAG or SSH.
 
-[![Target Board](https://img.shields.io/badge/Target-EBAZ4205%20(XC7Z010--CLG400)-0F6CBD?style=for-the-badge&logo=amd&logoColor=white)](docs/ebaz4205-pinout-reference.png)
+[![Target Board](https://img.shields.io/badge/Target-EBAZ4205%20(XC7Z010--CLG400)-0F6CBD?style=for-the-badge&logo=amd&logoColor=white)](src/shared/ebaz4205Pins.ts)
 [![RTOS](https://img.shields.io/badge/PS%20Firmware-FreeRTOS%20v10.4.3-107C10?style=for-the-badge)](server/toolchain/codeGenerator.ts)
 [![React 19](https://img.shields.io/badge/React-19-61DAFB?style=for-the-badge&logo=react&logoColor=black)](package.json)
 [![TypeScript](https://img.shields.io/badge/TypeScript-Strict-3178C6?style=for-the-badge&logo=typescript&logoColor=white)](tsconfig.json)
@@ -30,31 +30,22 @@ Design PL bitstreams, wire AXI-Stream/MM & FreeRTOS PS tasks with smooth Bezier 
 
 ## Screenshots
 
-### 1. Visual Node Graph, Interactive EBAZ4205 Pinout Overlay & Live Build Log
-> Smooth Bezier interconnect schematic paired with zoom-synchronized EBAZ4205 PCB pin mapping, live properties inspector, and SSE build terminal.
+### Main Workspace — Node Graph, EBAZ4205 Pinout Overlay & Live Build Log
+> Smooth Bezier interconnect schematic (`sdr_hf_ddc_receiver.hwh`) paired with zoom-synchronized EBAZ4205 PCB pin mapping and live Build & Flash log.
 
-![ZynqFlow Studio Board & Pinout View](docs/studio-board-pinout.png)
+![ZYNQ Programmable Studio Main Workspace](docs/studio-main.png)
 
-### 2. Multi-File Workspace Explorer (`rtl/*.v`, `design_1.tcl`, `ebaz4205.xdc`, FreeRTOS C)
-> Live generated Verilog RTL modules, Vivado TCL block designs, XDC constraints, and Vitis XSCT build artifacts.
+### Code Generation & Workspace Explorer (`src/*.c`, `design_1.tcl`, `ebaz4205.xdc`, `vitis_build.tcl`)
+> Split view featuring live generated FreeRTOS C firmware, Vivado TCL block designs, XDC constraints, and Vitis XSCT scripts.
 
-![ZynqFlow Studio Code Generation & RTL Explorer](docs/studio-rtl-codegen.png)
-
-<details>
-<summary><strong>More Views: SDR DDC Schematic &amp; EBAZ4205 Hardware Pinout Reference</strong></summary>
-
-| SDR HF DDC Receiver Schematic | EBAZ4205 Hardware Pinout Reference |
-| :---: | :---: |
-| ![SDR Schematic](docs/studio-sdr-schematic.png) | ![EBAZ4205 Pinout](docs/ebaz4205-pinout-reference.png) |
-
-</details>
+![ZYNQ Programmable Studio Code & RTL View](docs/studio-code-view.png)
 
 ---
 
 ## Project Structure
 
 ```text
-zynqflow-studio/
+zynq-programmable-studio/
 ├── docs/                           # README screenshots & EBAZ4205 hardware reference images
 ├── public/
 │   └── assets/
@@ -176,7 +167,7 @@ The installer script installs all npm dependencies, compiles/verifies native SQL
 **Linux / macOS / WSL2:**
 ```bash
 git clone <your-repo-url>
-cd zynqflow-studio
+cd zynq-programmable-studio
 npm run setup
 # or: bash scripts/install.sh
 ```
@@ -184,7 +175,7 @@ npm run setup
 **Windows (PowerShell):**
 ```powershell
 git clone <your-repo-url>
-cd zynqflow-studio
+cd zynq-programmable-studio
 npm run setup:win
 # or: powershell -ExecutionPolicy Bypass -File scripts/install.ps1
 ```
@@ -226,7 +217,7 @@ Open **`http://localhost:3000`** in your browser.
    - **MicroSD Card (`BOOT.BIN`)** — Copy `data/artifacts/<projectId>/build/BOOT.BIN` onto a FAT32 SD card and set EBAZ4205 boot jumpers (`R2577` / `R2584`) to SD boot.
    - **Ethernet SSH (`fpga_manager`)** — Configure **EBAZ4205 SSH IP / Host** in **Target & Flash Settings** to upload `.bit` via `scp` and load `/sys/class/fpga_manager/fpga0/firmware` on Linux-hosted EBAZ4205 targets.
 
-### B. Deploying the ZynqFlow Studio Web Server
+### B. Deploying the ZYNQ Programmable Studio Web Server
 
 ```bash
 npm ci --omit=dev

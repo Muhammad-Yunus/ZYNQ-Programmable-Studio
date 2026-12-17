@@ -29,11 +29,11 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`ZynqFlow Studio running on http://0.0.0.0:${PORT}`);
+    console.log(`ZYNQ Programmable Studio running on http://0.0.0.0:${PORT}`);
   });
 }
 
 startServer().catch((err) => {
-  console.error('Failed to start ZynqFlow Studio server:', err);
+  console.error('Failed to start ZYNQ Programmable Studio server:', err);
   process.exit(1);
 });

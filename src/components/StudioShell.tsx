@@ -105,7 +105,7 @@ export default function StudioShell({
             </div>
             <div className="leading-none">
               <div className="text-[13px] font-semibold text-slate-900 whitespace-nowrap">
-                ZynqFlow Studio
+                ZYNQ Programmable Studio
               </div>
               <div className="text-[10.5px] text-slate-500">Projects</div>
             </div>
