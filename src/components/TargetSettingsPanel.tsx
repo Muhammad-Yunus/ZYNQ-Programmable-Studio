@@ -1,0 +1,223 @@
+import { useEffect, useState } from 'react';
+import { Button, Dropdown, Field, Input, Option, Switch } from '@fluentui/react-components';
+import { ArrowClockwise16Regular, Checkmark16Regular, Save16Regular } from '@fluentui/react-icons';
+import { api } from '../api/client';
+import type { BuildRunRecord, ProjectRecord, ToolchainStatusResponse } from '../shared/types';
+
+interface TargetSettingsPanelProps {
+  project: ProjectRecord;
+  builds: BuildRunRecord[];
+  onSaveProject: (
+    patch: Partial<
+      Pick<
+        ProjectRecord,
+        'sshHost' | 'uartPort' | 'clockFreqMhz' | 'toolchainMode' | 'description'
+      >
+    >
+  ) => Promise<void>;
+  onSelectBuildLogs: (logs: string) => void;
+}
+
+export default function TargetSettingsPanel({
+  project,
+  builds,
+  onSaveProject,
+  onSelectBuildLogs,
+}: TargetSettingsPanelProps) {
+  const [sshHost, setSshHost] = useState(project.sshHost);
+  const [uartPort, setUartPort] = useState(project.uartPort);
+  const [clockFreqMhz, setClockFreqMhz] = useState(String(project.clockFreqMhz));
+  const [toolchainMode, setToolchainMode] = useState<'mock' | 'real'>(project.toolchainMode);
+  const [saved, setSaved] = useState(false);
+  const [tcStatus, setTcStatus] = useState<ToolchainStatusResponse | null>(null);
+  const [probing, setProbing] = useState(false);
+
+  const probeTools = async () => {
+    setProbing(true);
+    try {
+      const res = await api.getToolchainStatus();
+      setTcStatus(res);
+    } catch {
+      setTcStatus(null);
+    } finally {
+      setProbing(false);
+    }
+  };
+
+  useEffect(() => {
+    void probeTools();
+  }, []);
+
+  const handleSave = async () => {
+    await onSaveProject({
+      sshHost,
+      uartPort,
+      clockFreqMhz: Number(clockFreqMhz) || 50,
+      toolchainMode,
+    });
+    setSaved(true);
+    setTimeout(() => setSaved(false), 1600);
+  };
+
+  return (
+    <div className="p-3.5 space-y-4 bg-white text-[12px]">
+      <div className="border-b border-slate-100 pb-2">
+        <div className="text-[13px] font-semibold text-slate-900">
+          Target Board &amp; Toolchain Configuration
+        </div>
+        <div className="text-[11.5px] text-slate-500">
+          Configure Host PC to EBAZ4205 (XC7Z010-CLG400) transport and CLI runner mode.
+        </div>
+      </div>
+
+      <div className="grid grid-cols-2 gap-3">
+        <Field label="Target Board">
+          <Input value="EBAZ4205 (XC7Z010-CLG400)" readOnly />
+        </Field>
+        <Field label="Operating System">
+          <Input value="FreeRTOS v10.4.3 (ARM Cortex-A9)" readOnly />
+        </Field>
+        <Field label="EBAZ4205 SSH IP / Host">
+          <Input
+            className="font-mono"
+            value={sshHost}
+            onChange={(_, d) => setSshHost(d.value)}
+          />
+        </Field>
+        <Field label="UART Console Port">
+          <Input
+            className="font-mono"
+            value={uartPort}
+            onChange={(_, d) => setUartPort(d.value)}
+          />
+        </Field>
+        <Field label="PL XTAL Base Clock (MHz)">
+          <Dropdown
+            value={`${clockFreqMhz} MHz`}
+            selectedOptions={[clockFreqMhz]}
+            onOptionSelect={(_, d) => d.optionValue && setClockFreqMhz(d.optionValue)}
+          >
+            <Option value="50">50 MHz (Onboard N18)</Option>
+            <Option value="100">100 MHz (PLL Derived)</Option>
+            <Option value="125">125 MHz (ADC / GMII)</Option>
+          </Dropdown>
+        </Field>
+        <Field label="Vivado / Vitis Execution Mode">
+          <div className="pt-1 flex items-center gap-2">
+            <Switch
+              checked={toolchainMode === 'real'}
+              onChange={(_, d) => setToolchainMode(d.checked ? 'real' : 'mock')}
+              label={toolchainMode === 'real' ? 'Real Local CLI' : 'Mock Runner'}
+            />
+          </div>
+        </Field>
+      </div>
+
+      <div className="flex justify-end">
+        <Button
+          size="small"
+          appearance="primary"
+          icon={saved ? <Checkmark16Regular /> : <Save16Regular />}
+          onClick={() => void handleSave()}
+        >
+          {saved ? 'Saved' : 'Save Target Settings'}
+        </Button>
+      </div>
+
+      {/* Host PC Local Toolchain Detection */}
+      <div className="pt-2 border-t border-slate-200 space-y-2">
+        <div className="flex items-center justify-between">
+          <div className="text-[12px] font-semibold text-slate-900">
+            Host PC Toolchain Detection ({tcStatus?.platform || '...'})
+          </div>
+          <Button
+            size="small"
+            appearance="subtle"
+            icon={<ArrowClockwise16Regular />}
+            disabled={probing}
+            onClick={() => void probeTools()}
+          >
+            Rescan
+          </Button>
+        </div>
+
+        <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+          {tcStatus
+            ? Object.values(tcStatus.tools).map((tool) => (
+                <div
+                  key={tool.name}
+                  className="px-2 py-1.5 rounded border border-slate-200 bg-[#F8F9FB] flex items-center justify-between gap-2"
+                  title={tool.path || 'Not detected in PATH or standard Xilinx directory'}
+                >
+                  <span className="font-mono font-medium text-slate-800">{tool.name}</span>
+                  <span
+                    className={`font-mono text-[10px] px-1.5 py-0.5 rounded ${
+                      tool.available
+                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                        : 'bg-slate-100 text-slate-500 border border-slate-200'
+                    }`}
+                  >
+                    {tool.available ? tool.version || 'Found' : 'Missing'}
+                  </span>
+                </div>
+              ))
+            : null}
+        </div>
+        <div className="text-[10.5px] text-slate-500 leading-snug">
+          Real CLI mode invokes local <span className="font-mono">vivado</span>,{' '}
+          <span className="font-mono">xsct</span>, and <span className="font-mono">bootgen</span>{' '}
+          using generated <span className="font-mono">rtl/*.v</span>,{' '}
+          <span className="font-mono">design_1.tcl</span>, and{' '}
+          <span className="font-mono">vitis_build.tcl</span> in{' '}
+          <span className="font-mono">data/artifacts/{project.id}</span>.
+        </div>
+      </div>
+
+      {/* Build History */}
+      <div className="pt-2 border-t border-slate-200 space-y-2">
+        <div className="text-[12px] font-semibold text-slate-900">
+          Recent Build &amp; Flash Runs ({builds.length})
+        </div>
+        <div className="divide-y divide-slate-100 max-h-[220px] overflow-y-auto border border-slate-200 rounded">
+          {builds.length === 0 ? (
+            <div className="p-3 text-slate-500">No builds executed yet.</div>
+          ) : (
+            builds.map((b) => (
+              <button
+                key={b.id}
+                type="button"
+                onClick={() => onSelectBuildLogs(b.logsText)}
+                className="w-full text-left px-3 py-2 hover:bg-slate-50 flex items-center justify-between gap-2"
+              >
+                <div className="min-w-0">
+                  <div className="font-mono font-medium text-slate-900 truncate">
+                    #{b.id} · {b.stage}
+                  </div>
+                  <div className="text-[11px] text-slate-500 truncate">
+                    {b.artifactPath || 'Pending artifact'}
+                  </div>
+                </div>
+                <div className="text-right shrink-0">
+                  <div
+                    className={`text-[11px] font-medium ${
+                      b.status === 'success'
+                        ? 'text-emerald-700'
+                        : b.status === 'failed'
+                        ? 'text-red-600'
+                        : 'text-blue-600'
+                    }`}
+                  >
+                    {b.status}
+                  </div>
+                  <div className="text-[10.5px] font-mono text-slate-400 tabular-nums">
+                    {b.durationMs ? `${(b.durationMs / 1000).toFixed(1)}s` : '—'}
+                  </div>
+                </div>
+              </button>
+            ))
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

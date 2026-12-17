@@ -1,0 +1,8 @@
+{
+  "name": "ZynqFlow Studio",
+  "description": "Visual FPGA hardware and FreeRTOS firmware IDE for Xilinx Zynq-7010 (EBAZ4205).",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

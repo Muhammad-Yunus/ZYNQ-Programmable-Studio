@@ -1,0 +1,440 @@
+import { useState } from 'react';
+import { Button } from '@fluentui/react-components';
+import {
+  ArrowDownload16Regular,
+  Checkmark16Regular,
+  ChevronDown16Regular,
+  ChevronRight16Regular,
+  Copy16Regular,
+  Document16Regular,
+  Folder16Regular,
+  FolderOpen16Regular,
+  PanelLeft16Regular,
+} from '@fluentui/react-icons';
+import type { BuildRunRecord, CodegenBundle } from '../shared/types';
+
+export type CodeFileTab = 'c' | 'tcl' | 'xdc' | 'vitis' | 'jtag' | 'makefile' | `rtl:${string}`;
+
+interface CodePanelProps {
+  projectName: string;
+  codegen: CodegenBundle;
+  builds?: BuildRunRecord[];
+  fullWidth?: boolean;
+}
+
+function highlightLine(line: string, lang: 'c' | 'tcl' | 'xdc' | 'make' | 'verilog') {
+  const trimmed = line.trim();
+  if (
+    (lang === 'c' && trimmed.startsWith('//')) ||
+    (lang !== 'c' && trimmed.startsWith('#'))
+  ) {
+    return <span className="text-emerald-700/90">{line}</span>;
+  }
+
+  if (lang === 'c' && trimmed.startsWith('#')) {
+    const parts = line.split(/(\s+)/);
+    return (
+      <>
+        <span className="text-purple-700 font-medium">{parts[0]}</span>
+        <span className="text-amber-700">{parts.slice(1).join('')}</span>
+      </>
+    );
+  }
+
+  const tokens = line.split(
+    /(\b(?:module|endmodule|input|output|wire|reg|parameter|integer|always|posedge|begin|end|if|else|assign|generate|endgenerate|genvar|for|void|int|while|return|volatile|const|float|uint32_t|int16_t|BaseType_t|TaskHandle_t|create_project|create_bd_design|create_bd_cell|create_bd_port|set_property|get_bd_cells|get_bd_pins|get_bd_intf_pins|get_bd_ports|connect_bd_net|connect_bd_intf_net|assign_bd_address|launch_runs|wait_on_run|write_hw_platform|make_wrapper|create_clock|get_ports|PACKAGE_PIN|IOSTANDARD|platform|domain|app|setws|importsources|fpga|dow|con|ps7_init)\b|"[^"]*"|0x[0-9a-fA-F]+U?|\d+'[bdh][0-9a-fA-F_]+)/g
+  );
+
+  return tokens.map((tok, i) => {
+    if (!tok) return null;
+    if (tok.startsWith('"') && tok.endsWith('"')) {
+      return (
+        <span key={i} className="text-amber-700">
+          {tok}
+        </span>
+      );
+    }
+    if (/^0x[0-9a-fA-F]+U?$/.test(tok)) {
+      return (
+        <span key={i} className="text-teal-700 font-medium">
+          {tok}
+        </span>
+      );
+    }
+    if (
+      /^(module|endmodule|input|output|wire|reg|parameter|integer|always|posedge|begin|end|assign|generate|endgenerate|genvar|void|int|while|for|if|else|return|volatile|const|create_project|create_bd_design|create_bd_cell|create_bd_port|set_property|connect_bd_net|connect_bd_intf_net|assign_bd_address|launch_runs|wait_on_run|write_hw_platform|make_wrapper|create_clock|platform|domain|app|setws|importsources|fpga|dow|con|ps7_init)$/.test(
+        tok
+      )
+    ) {
+      return (
+        <span key={i} className="text-blue-700 font-medium">
+          {tok}
+        </span>
+      );
+    }
+    if (
+      /^(float32_t|uint32_t|BaseType_t|TaskHandle_t|XAxiDma|PACKAGE_PIN|IOSTANDARD|get_bd_cells|get_bd_pins|get_bd_intf_pins|get_ports)$/.test(
+        tok
+      )
+    ) {
+      return (
+        <span key={i} className="text-indigo-700">
+          {tok}
+        </span>
+      );
+    }
+    return <span key={i}>{tok}</span>;
+  });
+}
+
+export default function CodePanel({
+  projectName,
+  codegen,
+  builds = [],
+  fullWidth = false,
+}: CodePanelProps) {
+  const [activeTab, setActiveTab] = useState<CodeFileTab>('c');
+  const [copied, setCopied] = useState(false);
+  const [treeOpen, setTreeOpen] = useState(true);
+  const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({
+    root: true,
+    rtl: true,
+    src: true,
+    vivado_bd: true,
+    constraints: true,
+    vitis_ws: true,
+    build: true,
+  });
+
+  const rtlFiles = (codegen.verilogFiles || []).map((vf) => ({
+    id: `rtl:${vf.filename}` as CodeFileTab,
+    folder: 'rtl' as const,
+    filename: vf.filename,
+    title: `Verilog RTL Source: rtl/${vf.filename} (Synthesizable Module ${vf.moduleName})`,
+    lang: 'verilog' as const,
+    content: vf.content,
+  }));
+
+  const files: Array<{
+    id: CodeFileTab;
+    folder: 'rtl' | 'src' | 'vivado_bd' | 'constraints' | 'vitis_ws' | 'root';
+    filename: string;
+    title: string;
+    lang: 'c' | 'tcl' | 'xdc' | 'make' | 'verilog';
+    content: string;
+  }> = [
+    ...rtlFiles,
+    {
+      id: 'c',
+      folder: 'src',
+      filename: codegen.cFilename,
+      title: `Code Representation: src/${codegen.cFilename} (FreeRTOS C/C++)`,
+      lang: 'c',
+      content: codegen.cCode,
+    },
+    {
+      id: 'tcl',
+      folder: 'vivado_bd',
+      filename: 'design_1.tcl',
+      title: 'Vivado Block Design TCL: vivado_bd/design_1.tcl',
+      lang: 'tcl',
+      content: codegen.vivadoTcl,
+    },
+    {
+      id: 'xdc',
+      folder: 'constraints',
+      filename: 'ebaz4205.xdc',
+      title: 'EBAZ4205 Pin Constraints: constraints/ebaz4205.xdc',
+      lang: 'xdc',
+      content: codegen.xdc,
+    },
+    {
+      id: 'vitis',
+      folder: 'vitis_ws',
+      filename: 'vitis_build.tcl',
+      title: 'Vitis XSCT Script: vitis_ws/vitis_build.tcl',
+      lang: 'tcl',
+      content: codegen.vitisTcl,
+    },
+    {
+      id: 'jtag',
+      folder: 'vitis_ws',
+      filename: 'flash_jtag.tcl',
+      title: 'XSCT JTAG Hardware Deploy: vitis_ws/flash_jtag.tcl',
+      lang: 'tcl',
+      content: codegen.flashJtagTcl || '',
+    },
+    {
+      id: 'makefile',
+      folder: 'root',
+      filename: 'Makefile',
+      title: 'Cross-Compile Makefile (arm-none-eabi-gcc)',
+      lang: 'make',
+      content: codegen.makefile,
+    },
+  ];
+
+  // Extract real generated artifact filenames from successful builds
+  const artifactFiles = Array.from(
+    new Set(
+      builds
+        .filter((b) => b.status === 'success' && b.artifactPath)
+        .flatMap((b) =>
+          String(b.artifactPath)
+            .split(',')
+            .map((s) => s.trim().replace(/^build\//, ''))
+            .filter(Boolean)
+        )
+    )
+  );
+
+  const current = files.find((f) => f.id === activeTab) || files[0];
+  const lines = current.content.split('\n');
+
+  const toggleFolder = (key: string) => {
+    setExpandedFolders((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const handleCopy = async () => {
+    await navigator.clipboard.writeText(current.content);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1600);
+  };
+
+  const handleDownload = () => {
+    const blob = new Blob([current.content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = current.filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const renderFolderBranch = (
+    folderKey: 'rtl' | 'src' | 'vivado_bd' | 'constraints' | 'vitis_ws',
+    folderLabel: string
+  ) => {
+    const isExp = expandedFolders[folderKey];
+    const folderFiles = files.filter((f) => f.folder === folderKey);
+
+    return (
+      <div key={folderKey} className="space-y-0.5">
+        <button
+          type="button"
+          onClick={() => toggleFolder(folderKey)}
+          className="w-full flex items-center gap-1 px-1.5 py-0.5 rounded text-[11.5px] text-slate-700 hover:bg-slate-200/60"
+        >
+          {isExp ? (
+            <ChevronDown16Regular className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+          ) : (
+            <ChevronRight16Regular className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+          )}
+          {isExp ? (
+            <FolderOpen16Regular className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+          ) : (
+            <Folder16Regular className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+          )}
+          <span className="truncate font-medium">{folderLabel}</span>
+        </button>
+
+        {isExp && (
+          <div className="pl-4 space-y-0.5">
+            {folderFiles.map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => setActiveTab(f.id)}
+                className={`w-full flex items-center gap-1.5 px-1.5 py-0.5 rounded text-[11.5px] font-mono transition-colors ${
+                  activeTab === f.id
+                    ? 'bg-blue-50 text-blue-700 font-semibold border border-blue-200'
+                    : 'text-slate-700 hover:bg-slate-200/60 border border-transparent'
+                }`}
+              >
+                <Document16Regular className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{f.filename}</span>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <div className="flex h-full bg-white overflow-hidden">
+      {/* Project Workspace Folder Tree (always available inside Code panel) */}
+      {treeOpen && (
+        <aside
+          className={`border-r border-slate-200 bg-[#F8F9FB] flex flex-col shrink-0 overflow-hidden ${
+            fullWidth ? 'w-56' : 'w-[164px]'
+          }`}
+        >
+          <div className="px-2.5 py-1.5 border-b border-slate-200 flex items-center justify-between">
+            <span className="text-[11px] font-semibold text-slate-600 truncate">
+              Workspace Explorer
+            </span>
+            <button
+              type="button"
+              title="Hide Workspace Explorer"
+              onClick={() => setTreeOpen(false)}
+              className="text-slate-400 hover:text-slate-700"
+            >
+              <PanelLeft16Regular className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="flex-1 overflow-y-auto p-1.5 space-y-1">
+            {/* Root Project Folder */}
+            <button
+              type="button"
+              onClick={() => toggleFolder('root')}
+              className="w-full flex items-center gap-1 px-1 py-0.5 rounded text-[11.5px] font-semibold text-slate-900 hover:bg-slate-200/60"
+            >
+              {expandedFolders.root ? (
+                <ChevronDown16Regular className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+              ) : (
+                <ChevronRight16Regular className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+              )}
+              <FolderOpen16Regular className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+              <span className="truncate">{projectName}</span>
+            </button>
+
+            {expandedFolders.root && (
+              <div className="pl-2 space-y-1">
+                {rtlFiles.length > 0 && renderFolderBranch('rtl', `rtl (${rtlFiles.length})`)}
+                {renderFolderBranch('src', 'src')}
+                {renderFolderBranch('vivado_bd', 'vivado_bd')}
+                {renderFolderBranch('constraints', 'constraints')}
+                {renderFolderBranch('vitis_ws', 'vitis_ws')}
+
+                {/* Build Output Folder */}
+                <div className="space-y-0.5">
+                  <button
+                    type="button"
+                    onClick={() => toggleFolder('build')}
+                    className="w-full flex items-center gap-1 px-1.5 py-0.5 rounded text-[11.5px] text-slate-700 hover:bg-slate-200/60"
+                  >
+                    {expandedFolders.build ? (
+                      <ChevronDown16Regular className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    ) : (
+                      <ChevronRight16Regular className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    )}
+                    <Folder16Regular className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                    <span className="truncate font-medium">build</span>
+                  </button>
+                  {expandedFolders.build && (
+                    <div className="pl-5 space-y-0.5">
+                      {artifactFiles.length === 0 ? (
+                        <div className="text-[10.5px] font-mono text-slate-400 px-1">
+                          (no artifacts)
+                        </div>
+                      ) : (
+                        artifactFiles.map((af) => (
+                          <div
+                            key={af}
+                            className="flex items-center gap-1 px-1 py-0.5 text-[11px] font-mono text-emerald-700 truncate"
+                            title={`Generated artifact: build/${af}`}
+                          >
+                            <Document16Regular className="w-3 h-3 shrink-0" />
+                            <span className="truncate">{af}</span>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Root Makefile */}
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('makefile')}
+                  className={`w-full flex items-center gap-1.5 px-2 py-0.5 rounded text-[11.5px] font-mono transition-colors ${
+                    activeTab === 'makefile'
+                      ? 'bg-blue-50 text-blue-700 font-semibold border border-blue-200'
+                      : 'text-slate-700 hover:bg-slate-200/60 border border-transparent'
+                  }`}
+                >
+                  <Document16Regular className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">Makefile</span>
+                </button>
+              </div>
+            )}
+          </div>
+        </aside>
+      )}
+
+      <div className="flex-1 flex flex-col min-w-0 h-full">
+        {/* Sub-tabs bar */}
+        <div className="px-2.5 py-1.5 border-b border-slate-200 bg-[#F8F9FB] flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-1 overflow-x-auto">
+            {!treeOpen && (
+              <button
+                type="button"
+                title="Show Workspace Explorer"
+                onClick={() => setTreeOpen(true)}
+                className="p-1 rounded text-slate-500 hover:text-slate-900 hover:bg-slate-200/60 mr-1"
+              >
+                <PanelLeft16Regular className="w-3.5 h-3.5" />
+              </button>
+            )}
+            {files.map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => setActiveTab(f.id)}
+                className={`px-2 py-0.5 rounded text-[11px] font-mono whitespace-nowrap transition-colors ${
+                  activeTab === f.id
+                    ? 'bg-white text-slate-900 font-semibold border border-slate-200 shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/50'
+                }`}
+              >
+                {f.filename}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0">
+            <Button
+              size="small"
+              appearance="subtle"
+              icon={copied ? <Checkmark16Regular /> : <Copy16Regular />}
+              onClick={() => void handleCopy()}
+              title="Copy code"
+            />
+            <Button
+              size="small"
+              appearance="subtle"
+              icon={<ArrowDownload16Regular />}
+              onClick={handleDownload}
+              title={`Download ${current.filename}`}
+            />
+          </div>
+        </div>
+
+        {/* Title bar */}
+        <div className="px-3 py-1.5 border-b border-slate-100 text-[11.5px] font-medium text-slate-700 bg-white shrink-0 truncate">
+          {current.title}
+        </div>
+
+        {/* Line-numbered code view */}
+        <div className="flex-1 overflow-auto bg-white p-2.5 font-mono text-[11.5px] leading-[1.6] text-slate-800">
+          <table className="w-full border-collapse">
+            <tbody>
+              {lines.map((line, idx) => (
+                <tr key={idx} className="hover:bg-slate-50">
+                  <td className="select-none pr-3 text-right text-slate-400 w-8 align-top tabular-nums">
+                    {idx + 1}
+                  </td>
+                  <td className="whitespace-pre text-slate-900">
+                    {highlightLine(line, current.lang)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}
