@@ -13,7 +13,7 @@ import {
 } from '@fluentui/react-icons';
 import type { BuildRunRecord, CodegenBundle } from '../shared/types';
 
-export type CodeFileTab = 'c' | 'tcl' | 'xdc' | 'vitis' | 'jtag' | 'makefile' | `rtl:${string}`;
+export type CodeFileTab = 'c' | 'tcl' | 'pl_jtag' | 'xdc' | 'vitis' | 'jtag' | 'makefile' | `rtl:${string}`;
 
 interface CodePanelProps {
   projectName: string;
@@ -42,7 +42,7 @@ function highlightLine(line: string, lang: 'c' | 'tcl' | 'xdc' | 'make' | 'veril
   }
 
   const tokens = line.split(
-    /(\b(?:module|endmodule|input|output|wire|reg|parameter|integer|always|posedge|begin|end|if|else|assign|generate|endgenerate|genvar|for|void|int|while|return|volatile|const|float|uint32_t|int16_t|BaseType_t|TaskHandle_t|create_project|create_bd_design|create_bd_cell|create_bd_port|set_property|get_bd_cells|get_bd_pins|get_bd_intf_pins|get_bd_ports|connect_bd_net|connect_bd_intf_net|assign_bd_address|launch_runs|wait_on_run|write_hw_platform|make_wrapper|create_clock|get_ports|PACKAGE_PIN|IOSTANDARD|platform|domain|app|setws|importsources|fpga|dow|con|ps7_init)\b|"[^"]*"|0x[0-9a-fA-F]+U?|\d+'[bdh][0-9a-fA-F_]+)/g
+    /(\b(?:module|endmodule|input|output|wire|reg|parameter|integer|always|posedge|begin|end|if|else|assign|generate|endgenerate|genvar|for|void|int|while|return|volatile|const|float|uint32_t|int16_t|BaseType_t|TaskHandle_t|create_project|create_bd_design|create_bd_cell|create_bd_port|set_property|get_bd_cells|get_bd_pins|get_bd_intf_pins|get_bd_ports|connect_bd_net|connect_bd_intf_net|assign_bd_address|launch_runs|wait_on_run|write_hw_platform|make_wrapper|create_clock|get_ports|PACKAGE_PIN|IOSTANDARD|platform|domain|app|setws|importsources|open_hw_manager|connect_hw_server|get_hw_targets|open_hw_target|get_hw_devices|current_hw_device|refresh_hw_device|program_hw_devices|close_hw_target|disconnect_hw_server|close_hw_manager|connect|disconnect|targets|rst|fpga|loadhw|dow|con|ps7_init|ps7_post_config)\b|"[^"]*"|0x[0-9a-fA-F]+U?|\d+'[bdh][0-9a-fA-F_]+)/g
   );
 
   return tokens.map((tok, i) => {
@@ -62,7 +62,7 @@ function highlightLine(line: string, lang: 'c' | 'tcl' | 'xdc' | 'make' | 'veril
       );
     }
     if (
-      /^(module|endmodule|input|output|wire|reg|parameter|integer|always|posedge|begin|end|assign|generate|endgenerate|genvar|void|int|while|for|if|else|return|volatile|const|create_project|create_bd_design|create_bd_cell|create_bd_port|set_property|connect_bd_net|connect_bd_intf_net|assign_bd_address|launch_runs|wait_on_run|write_hw_platform|make_wrapper|create_clock|platform|domain|app|setws|importsources|fpga|dow|con|ps7_init)$/.test(
+      /^(module|endmodule|input|output|wire|reg|parameter|integer|always|posedge|begin|end|assign|generate|endgenerate|genvar|void|int|while|for|if|else|return|volatile|const|create_project|create_bd_design|create_bd_cell|create_bd_port|set_property|connect_bd_net|connect_bd_intf_net|assign_bd_address|launch_runs|wait_on_run|write_hw_platform|make_wrapper|create_clock|platform|domain|app|setws|importsources|open_hw_manager|connect_hw_server|get_hw_targets|open_hw_target|get_hw_devices|current_hw_device|refresh_hw_device|program_hw_devices|close_hw_target|disconnect_hw_server|close_hw_manager|connect|disconnect|targets|rst|fpga|loadhw|dow|con|ps7_init|ps7_post_config)$/.test(
         tok
       )
     ) {
@@ -141,6 +141,14 @@ export default function CodePanel({
       content: codegen.vivadoTcl,
     },
     {
+      id: 'pl_jtag',
+      folder: 'vivado_bd',
+      filename: 'program_pl_jtag.tcl',
+      title: 'Vivado Hardware Manager JTAG: vivado_bd/program_pl_jtag.tcl',
+      lang: 'tcl',
+      content: codegen.programPlJtagTcl || '',
+    },
+    {
       id: 'xdc',
       folder: 'constraints',
       filename: 'ebaz4205.xdc',
@@ -160,7 +168,7 @@ export default function CodePanel({
       id: 'jtag',
       folder: 'vitis_ws',
       filename: 'flash_jtag.tcl',
-      title: 'XSCT JTAG Hardware Deploy: vitis_ws/flash_jtag.tcl',
+      title: 'Vitis XSCT JTAG Hardware Deploy: vitis_ws/flash_jtag.tcl',
       lang: 'tcl',
       content: codegen.flashJtagTcl || '',
     },

@@ -63,6 +63,7 @@ export default function StudioEditor() {
   const eventSourceRef = useRef<EventSource | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const resizeStartRef = useRef({ startX: 0, startWidth: 540 });
+  const graphSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     if (!isResizingRight) return;
@@ -81,13 +82,17 @@ export default function StudioEditor() {
     };
   }, [isResizingRight]);
 
-  // Sync initial tab from URL query param (?tab=pins|telemetry|settings)
+  // Sync initial tab from URL query param (?tab=pins|serial|telemetry|settings)
   useEffect(() => {
     const tab = searchParams.get('tab');
     if (tab === 'pins') {
       setViewMode('graph');
       setRightTab('pinout');
       setActiveRail('pins');
+    } else if (tab === 'serial') {
+      setTerminalTab('serial');
+      setTerminalCollapsed(false);
+      setActiveRail('serial');
     } else if (tab === 'telemetry') {
       setTerminalTab('telemetry');
       setTerminalCollapsed(false);
@@ -139,11 +144,35 @@ export default function StudioEditor() {
     };
   }, [loadWorkspace]);
 
+  useEffect(() => {
+    return () => {
+      if (graphSaveTimerRef.current) clearTimeout(graphSaveTimerRef.current);
+    };
+  }, []);
+
   const persistGraph = useCallback(
     async (nextNodes: SchematicNode[], nextEdges: SchematicEdge[]) => {
       if (!projectId) return;
+      if (graphSaveTimerRef.current) {
+        clearTimeout(graphSaveTimerRef.current);
+        graphSaveTimerRef.current = null;
+      }
       const res = await api.saveGraph(projectId, nextNodes, nextEdges);
       setCodegen(res.codegen);
+    },
+    [projectId]
+  );
+
+  const schedulePersistGraph = useCallback(
+    (nextNodes: SchematicNode[], nextEdges: SchematicEdge[]) => {
+      if (!projectId) return;
+      if (graphSaveTimerRef.current) clearTimeout(graphSaveTimerRef.current);
+      graphSaveTimerRef.current = setTimeout(() => {
+        graphSaveTimerRef.current = null;
+        void api.saveGraph(projectId, nextNodes, nextEdges).then((res) => {
+          setCodegen(res.codegen);
+        });
+      }, 280);
     },
     [projectId]
   );
@@ -152,7 +181,14 @@ export default function StudioEditor() {
     (nextNodes: SchematicNode[], shouldPersist: boolean) => {
       setNodes(nextNodes);
       if (shouldPersist) {
-        void persistGraph(nextNodes, edges);
+        const nodeIds = new Set(nextNodes.map((n) => n.id));
+        const validEdges = edges.filter(
+          (ed) => nodeIds.has(ed.source) && nodeIds.has(ed.target)
+        );
+        if (validEdges.length !== edges.length) {
+          setEdges(validEdges);
+        }
+        void persistGraph(nextNodes, validEdges);
       }
     },
     [edges, persistGraph]
@@ -187,9 +223,9 @@ export default function StudioEditor() {
     (updated: SchematicNode) => {
       const nextNodes = nodes.map((n) => (n.id === updated.id ? updated : n));
       setNodes(nextNodes);
-      void persistGraph(nextNodes, edges);
+      schedulePersistGraph(nextNodes, edges);
     },
-    [edges, nodes, persistGraph]
+    [edges, nodes, schedulePersistGraph]
   );
 
   const handleSavePins = useCallback(
@@ -237,8 +273,11 @@ export default function StudioEditor() {
           if (payload.done) {
             es.close();
             setIsBuildRunning(false);
-            void api.listBuilds(projectId).then(setBuilds);
-            void api.getProject(projectId).then((d) => setProject(d.project));
+            void api.getProject(projectId).then((d) => {
+              setProject(d.project);
+              setBuilds(d.builds);
+              setCodegen(d.codegen);
+            });
           }
         } catch {
           // ignore malformed SSE chunk
@@ -263,7 +302,9 @@ export default function StudioEditor() {
     streamBuildLogs(res.buildId);
   };
 
-  const handleFlash = async (transport: 'ssh' | 'uart' | 'both' = 'both') => {
+  const handleFlash = async (
+    transport: 'jtag_pl' | 'jtag_all' | 'jtag' | 'ssh' | 'uart' | 'both' = 'jtag_all'
+  ) => {
     const res = await api.triggerFlash(projectId, transport);
     streamBuildLogs(res.buildId);
   };
@@ -273,29 +314,47 @@ export default function StudioEditor() {
     if (!file) return;
 
     const isBit = file.name.toLowerCase().endsWith('.bit');
+    if (isBit && file.size > 7 * 1024 * 1024) {
+      setOutputNotes((prev) => [
+        ...prev,
+        `[${new Date().toLocaleTimeString()}] [ERROR] ${file.name} exceeds 7 MB upload limit (${(file.size / 1024 / 1024).toFixed(2)} MB).`,
+      ]);
+      e.target.value = '';
+      return;
+    }
+
     let textContent = '';
     let base64Content = '';
 
     if (isBit) {
-      const buf = await file.slice(0, 2048).arrayBuffer();
+      const buf = await file.arrayBuffer();
       const bytes = new Uint8Array(buf);
-      let bin = '';
-      for (let i = 0; i < bytes.length; i++) {
-        bin += String.fromCharCode(bytes[i]);
+      const chunks: string[] = [];
+      const CHUNK = 0x8000;
+      for (let i = 0; i < bytes.length; i += CHUNK) {
+        chunks.push(String.fromCharCode(...bytes.subarray(i, i + CHUNK)));
       }
-      base64Content = btoa(bin);
+      base64Content = btoa(chunks.join(''));
     } else {
-      textContent = (await file.text().catch(() => '')).slice(0, 250000);
+      textContent = (await file.text().catch(() => '')).slice(0, 1_500_000);
     }
 
-    const res = await api.importHwh(projectId, file.name, textContent, base64Content);
-    setNodes(res.nodes);
-    setCodegen(res.codegen);
-    setSelectedNodeId(res.importedNode.id);
-    setOutputNotes((prev) => [
-      ...prev,
-      `[${new Date().toLocaleTimeString()}] Imported ${file.name} (${res.detectedModules.length || 1} module(s): ${res.detectedModules.slice(0, 3).join(', ')}) -> added ${res.importedNode.label}.`,
-    ]);
+    try {
+      const res = await api.importHwh(projectId, file.name, textContent, base64Content);
+      setNodes(res.nodes);
+      setCodegen(res.codegen);
+      if (res.project) setProject(res.project);
+      setSelectedNodeId(res.importedNode.id);
+      setOutputNotes((prev) => [
+        ...prev,
+        `[${new Date().toLocaleTimeString()}] Imported ${file.name}${res.savedArtifactPath ? ` -> saved to ${res.savedArtifactPath}` : ''} (${res.detectedModules.length || 1} module(s): ${res.detectedModules.slice(0, 3).join(', ')}) -> added ${res.importedNode.label}.`,
+      ]);
+    } catch (err) {
+      setOutputNotes((prev) => [
+        ...prev,
+        `[${new Date().toLocaleTimeString()}] [ERROR] Import failed: ${(err as Error).message}`,
+      ]);
+    }
     e.target.value = '';
   };
 
@@ -317,6 +376,11 @@ export default function StudioEditor() {
     if (section === 'pins') {
       setViewMode('graph');
       setRightTab('pinout');
+      return;
+    }
+    if (section === 'serial') {
+      setTerminalTab('serial');
+      setTerminalCollapsed(false);
       return;
     }
     if (section === 'telemetry') {
@@ -362,8 +426,8 @@ export default function StudioEditor() {
       onSelectProject={(pid) => navigate(`/projects/${pid}`)}
       onUploadBitHwh={() => fileInputRef.current?.click()}
       onBuildSdk={() => void handleRunVitis()}
-      onFlashTarget={() => void handleFlash('both')}
-      onDeployRun={() => void handleFlash('both')}
+      onFlashTarget={() => void handleFlash('jtag_pl')}
+      onDeployRun={() => void handleFlash('jtag_all')}
       isBuildRunning={isBuildRunning}
       sidebarDrawer={
         <BlockLibraryDrawer

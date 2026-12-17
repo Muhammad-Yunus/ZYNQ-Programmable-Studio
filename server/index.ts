@@ -1,5 +1,7 @@
 import { desc, eq } from 'drizzle-orm';
 import express from 'express';
+import fs from 'fs';
+import path from 'path';
 import { db } from './db';
 import { buildRuns, pinMappings, projectGraphs, projects } from './db/schema';
 import { buildTemplateGraph } from './db/seed';
@@ -7,11 +9,13 @@ import { buildBus, type BuildLogEvent } from './toolchain/buildBus';
 import { generateAllCode } from './toolchain/codeGenerator';
 import { runMockVitisBuild, runMockFlashTarget } from './toolchain/mockVitisRunner';
 import { runMockVivadoBuild } from './toolchain/mockVivadoRunner';
+import { getArtifactsBaseDir, getLogFilePath, getRecentServerLogs, serverLog } from './logger';
 import {
   getLocalToolchainStatus,
   runRealFlashTarget,
   runRealVitisBuild,
   runRealVivadoBuild,
+  scanJtagProbes,
 } from './toolchain/realToolchainRunner';
 import { getBlockLibraryItem, getNodeDomain } from '../src/shared/blockTemplates';
 import type {
@@ -29,6 +33,34 @@ apiRouter.get('/health', (_req, res) => {
 
 apiRouter.get('/toolchain/status', (_req, res) => {
   res.json(getLocalToolchainStatus());
+});
+
+apiRouter.post('/toolchain/jtag-scan', async (req, res) => {
+  const hwServerUrl = typeof req.body?.jtagServer === 'string' ? req.body.jtagServer : 'tcp:127.0.0.1:3121';
+  serverLog('INFO', 'JTAG_SCAN', `Scanning Xilinx JTAG probes on ${hwServerUrl}`);
+  const result = await scanJtagProbes(hwServerUrl);
+  if (!result.ok) {
+    serverLog('WARN', 'JTAG_SCAN', `Scan returned ok=false: ${result.error || 'unknown'}`);
+  }
+  res.json(result);
+});
+
+apiRouter.get('/diagnostics', (_req, res) => {
+  const artifactsDir = getArtifactsBaseDir();
+  res.json({
+    platform: `${process.platform}-${process.arch}`,
+    nodeVersion: process.version,
+    pid: process.pid,
+    uptimeSec: Math.round(process.uptime()),
+    artifactsBaseDir: artifactsDir,
+    windowsPathWarning:
+      process.platform === 'win32' && artifactsDir.length > 90
+        ? `Artifacts dir (${artifactsDir.length} chars) is long for Windows Vivado/Vitis; set ARTIFACTS_DIR=C:\\zynq_ws in .env.`
+        : null,
+    logFile: getLogFilePath(),
+    toolchain: getLocalToolchainStatus(),
+    recentLogs: getRecentServerLogs(150),
+  });
 });
 
 apiRouter.get('/projects', (_req, res) => {
@@ -70,6 +102,7 @@ apiRouter.post('/projects', (req, res) => {
     template = 'adc_fft',
     sshHost = '192.168.1.100',
     uartPort = '/dev/ttyUSB0',
+    jtagServer = 'tcp:127.0.0.1:3121',
     clockFreqMhz = 50,
   } = req.body ?? {};
 
@@ -89,6 +122,7 @@ apiRouter.post('/projects', (req, res) => {
       clockFreqMhz: Number(clockFreqMhz) || 50,
       sshHost: String(sshHost),
       uartPort: String(uartPort),
+      jtagServer: String(jtagServer),
       toolchainMode: 'mock',
       status: 'draft',
       createdAt: now,
@@ -148,6 +182,7 @@ apiRouter.post('/projects/:id/duplicate', (req, res) => {
       clockFreqMhz: src.clockFreqMhz,
       sshHost: src.sshHost,
       uartPort: src.uartPort,
+      jtagServer: src.jtagServer || 'tcp:127.0.0.1:3121',
       toolchainMode: src.toolchainMode,
       status: 'draft',
       createdAt: now,
@@ -233,7 +268,7 @@ apiRouter.patch('/projects/:id', (req, res) => {
     return;
   }
 
-  const { name, description, sshHost, uartPort, clockFreqMhz, toolchainMode, status } = req.body ?? {};
+  const { name, description, sshHost, uartPort, jtagServer, clockFreqMhz, toolchainMode, status } = req.body ?? {};
   const updated = db
     .update(projects)
     .set({
@@ -241,6 +276,7 @@ apiRouter.patch('/projects/:id', (req, res) => {
       description: typeof description === 'string' ? description : existing.description,
       sshHost: typeof sshHost === 'string' ? sshHost : existing.sshHost,
       uartPort: typeof uartPort === 'string' ? uartPort : existing.uartPort,
+      jtagServer: typeof jtagServer === 'string' && jtagServer.trim() ? jtagServer.trim() : existing.jtagServer,
       clockFreqMhz: clockFreqMhz !== undefined ? Number(clockFreqMhz) : existing.clockFreqMhz,
       toolchainMode:
         toolchainMode === 'real' || toolchainMode === 'mock'
@@ -400,42 +436,79 @@ apiRouter.post('/projects/:id/import-hwh', (req, res) => {
 
   const lowerName = String(filename).toLowerCase();
   const isBit = lowerName.endsWith('.bit');
+  const projSafe = project.name.replace(/[^a-zA-Z0-9_]/g, '_');
+  const buildDir = path.join(getArtifactsBaseDir(), String(id), 'build');
+  fs.mkdirSync(buildDir, { recursive: true });
 
   let parsedLabel = String(filename).replace(/\.(hwh|bit|xml)$/i, '');
   let parsedSubtitle = '';
   let parsedBaseAddr = '0x43C80000';
   const detectedModules: string[] = [];
+  let savedArtifactPath: string | null = null;
 
   if (isBit && base64Content) {
-    // Parse authentic Xilinx .bit binary header fields (a=design, b=part, c=date, d=time, e=length)
-    try {
-      const buf = Buffer.from(String(base64Content), 'base64');
-      const ascii = buf.subarray(0, Math.min(buf.length, 512)).toString('latin1');
-      const partMatch = ascii.match(/(xc7z0[0-9a-z]+|7z0[0-9a-z]+)/i);
-      const dateMatch = ascii.match(/\b20\d{2}\/\d{2}\/\d{2}\b/);
-      const partStr = partMatch ? partMatch[1] : '7z010clg400';
-      parsedSubtitle = `Bitstream (${partStr}${dateMatch ? ` • ${dateMatch[0]}` : ''})`;
-      detectedModules.push(`${partStr} (${buf.length} bytes)`);
-    } catch {
-      parsedSubtitle = `Bitstream (${filename})`;
+    // Decode full Xilinx .bit binary, validate header/sync, and persist to build/<projSafe>.bit
+    const buf = Buffer.from(String(base64Content), 'base64');
+    if (buf.length < 64) {
+      res.status(400).json({ error: 'Uploaded .bit file is empty or too small.' });
+      return;
     }
+    const syncWordIdx = buf.indexOf(Buffer.from([0xaa, 0x99, 0x55, 0x66]));
+    const ascii = buf.subarray(0, Math.min(buf.length, 1024)).toString('latin1');
+    const partMatch = ascii.match(/(xc7z0[0-9a-z]+|7z0[0-9a-z]+)/i);
+    if (syncWordIdx === -1 && !partMatch) {
+      res.status(400).json({ error: 'Invalid Xilinx .bit file: missing sync word (0xAA995566) and Zynq header.' });
+      return;
+    }
+
+    const bitTargetPath = path.join(buildDir, `${projSafe}.bit`);
+    fs.writeFileSync(bitTargetPath, buf);
+    savedArtifactPath = `build/${projSafe}.bit`;
+
+    const dateMatch = ascii.match(/\b20\d{2}\/\d{2}\/\d{2}\b/);
+    const partStr = partMatch ? partMatch[1] : '7z010clg400';
+    const sizeKb = (buf.length / 1024).toFixed(0);
+    parsedSubtitle = `Bitstream (${partStr}${dateMatch ? ` • ${dateMatch[0]}` : ''} • ${sizeKb} KB)`;
+    detectedModules.push(`${partStr} (${buf.length.toLocaleString()} bytes -> ${savedArtifactPath})`);
   } else {
-    // Parse Xilinx Vivado .hwh XML <MODULE> and <MEMRANGE> tags
+    // Parse Xilinx Vivado .hwh XML <MODULE> and <MEMRANGE> tags regardless of attribute order
     const xmlStr = String(content);
-    const modRegex = /<MODULE[^>]*\bINSTANCE="([^"]+)"[^>]*\bMODTYPE="([^"]+)"/gi;
-    let m: RegExpExecArray | null;
-    while ((m = modRegex.exec(xmlStr)) !== null) {
-      detectedModules.push(`${m[1]} (${m[2]})`);
+    if (!xmlStr.trim()) {
+      res.status(400).json({ error: 'Uploaded .hwh/.xml file is empty.' });
+      return;
+    }
+    const hwhTargetPath = path.join(buildDir, `${projSafe}.hwh`);
+    fs.writeFileSync(hwhTargetPath, xmlStr, 'utf8');
+    savedArtifactPath = `build/${projSafe}.hwh`;
+
+    const modTagRegex = /<MODULE\b([^>]*)>/gi;
+    const parsedModules: Array<{ inst: string; modType: string }> = [];
+    let tagMatch: RegExpExecArray | null;
+    while ((tagMatch = modTagRegex.exec(xmlStr)) !== null) {
+      const attrs = tagMatch[1];
+      const instMatch = attrs.match(/\bINSTANCE="([^"]+)"/i);
+      const typeMatch = attrs.match(/\bMODTYPE="([^"]+)"/i);
+      if (instMatch && typeMatch) {
+        parsedModules.push({ inst: instMatch[1], modType: typeMatch[1] });
+        detectedModules.push(`${instMatch[1]} (${typeMatch[1]})`);
+      }
     }
     if (detectedModules.length === 0) {
-      const fallbackMatches = Array.from(xmlStr.matchAll(/INSTANCE="([^"]+)"/g)).map((x) => x[1]);
+      const fallbackMatches = Array.from(xmlStr.matchAll(/\bINSTANCE="([^"]+)"/g)).map((x) => x[1]);
       detectedModules.push(...fallbackMatches);
     }
-    const addrMatch = xmlStr.match(/BASEVALUE="(0x[0-9a-fA-F]+)"/i);
-    if (addrMatch) {
-      parsedBaseAddr = addrMatch[1];
+
+    const memMatch = xmlStr.match(/<MEMRANGE\b[^>]*\bBASEVALUE="(0x[0-9a-fA-F]+)"/i) ||
+      xmlStr.match(/\bBASEVALUE="(0x[0-9a-fA-F]+)"/i);
+    if (memMatch) {
+      parsedBaseAddr = memMatch[1];
     }
-    if (detectedModules.length > 0) {
+
+    const primaryPlMod = parsedModules.find((m) => !/processing_system7/i.test(m.modType)) || parsedModules[0];
+    if (primaryPlMod) {
+      parsedLabel = primaryPlMod.inst;
+      parsedSubtitle = `HWH (${detectedModules.length} IP • ${parsedBaseAddr})`;
+    } else if (detectedModules.length > 0) {
       parsedLabel = detectedModules[0].split(' ')[0];
       parsedSubtitle = `HWH (${detectedModules.length} IP • ${parsedBaseAddr})`;
     } else {
@@ -460,7 +533,7 @@ apiRouter.post('/projects/:id/import-hwh', (req, res) => {
       clockFreqMhz: project.clockFreqMhz || 50,
     },
     pins: [
-      { id: 's_axi', label: 's_axi', side: 'left', direction: 'in', signalType: 'axi_mm' },
+      { id: 's_axis', label: 's_axis', side: 'left', direction: 'in', signalType: 'axi_stream' },
       { id: 'm_axis', label: 'm_axis', side: 'right', direction: 'out', signalType: 'axi_stream' },
     ],
   };
@@ -473,20 +546,32 @@ apiRouter.post('/projects/:id/import-hwh', (req, res) => {
       .run();
   }
 
-  if (isBit && project.status === 'draft') {
-    db.update(projects)
+  let latestProject = project;
+  if (isBit) {
+    latestProject = db
+      .update(projects)
       .set({ status: 'bitstream_ready', updatedAt: new Date().toISOString() })
       .where(eq(projects.id, id))
-      .run();
+      .returning()
+      .get() as ProjectRecord;
+  } else {
+    latestProject = db
+      .update(projects)
+      .set({ updatedAt: new Date().toISOString() })
+      .where(eq(projects.id, id))
+      .returning()
+      .get() as ProjectRecord;
   }
 
   const pins = db.select().from(pinMappings).where(eq(pinMappings.projectId, id)).all() as PinMapping[];
-  const codegen = generateAllCode(project, nextNodes, edges, pins);
+  const codegen = generateAllCode(latestProject, nextNodes, edges, pins);
 
   res.json({
     importedNode: newNode,
     nodes: nextNodes,
+    project: latestProject,
     codegen,
+    savedArtifactPath,
     detectedModules: detectedModules.slice(0, 12),
   });
 });
@@ -511,6 +596,10 @@ apiRouter.post('/projects/:id/build/vivado', (req, res) => {
     .returning()
     .get();
 
+  serverLog('INFO', 'BUILD', `Queued Vivado build #${run.id}`, {
+    projectId: id,
+    mode: project.toolchainMode,
+  });
   if (project.toolchainMode === 'real') {
     void runRealVivadoBuild(run.id, id);
   } else {
@@ -539,6 +628,10 @@ apiRouter.post('/projects/:id/build/vitis', (req, res) => {
     .returning()
     .get();
 
+  serverLog('INFO', 'BUILD', `Queued Vitis build #${run.id}`, {
+    projectId: id,
+    mode: project.toolchainMode,
+  });
   if (project.toolchainMode === 'real') {
     void runRealVitisBuild(run.id, id);
   } else {
@@ -556,8 +649,15 @@ apiRouter.post('/projects/:id/flash', (req, res) => {
   }
 
   const rawT = req.body?.transport;
-  const transport: 'uart' | 'ssh' | 'both' | 'jtag' =
-    rawT === 'uart' || rawT === 'ssh' || rawT === 'jtag' ? rawT : 'both';
+  const transport: 'jtag_pl' | 'jtag_all' | 'jtag' | 'uart' | 'ssh' | 'both' =
+    rawT === 'jtag_pl' ||
+    rawT === 'jtag_all' ||
+    rawT === 'jtag' ||
+    rawT === 'uart' ||
+    rawT === 'ssh' ||
+    rawT === 'both'
+      ? rawT
+      : 'jtag_all';
 
   const run = db
     .insert(buildRuns)
@@ -571,10 +671,16 @@ apiRouter.post('/projects/:id/flash', (req, res) => {
     .returning()
     .get();
 
+  serverLog('INFO', 'FLASH', `Queued target flash #${run.id}`, {
+    projectId: id,
+    transport,
+    jtagServer: project.jtagServer,
+    mode: project.toolchainMode,
+  });
   if (project.toolchainMode === 'real') {
     void runRealFlashTarget(run.id, id, transport);
   } else {
-    void runMockFlashTarget(run.id, id, transport === 'jtag' ? 'both' : transport);
+    void runMockFlashTarget(run.id, id, transport);
   }
   res.status(202).json({ buildId: run.id, build: run });
 });

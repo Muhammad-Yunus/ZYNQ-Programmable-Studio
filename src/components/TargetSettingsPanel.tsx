@@ -1,8 +1,18 @@
 import { useEffect, useState } from 'react';
 import { Button, Dropdown, Field, Input, Option, Switch } from '@fluentui/react-components';
-import { ArrowClockwise16Regular, Checkmark16Regular, Save16Regular } from '@fluentui/react-icons';
+import {
+  ArrowClockwise16Regular,
+  Checkmark16Regular,
+  PlugConnected16Regular,
+  Save16Regular,
+} from '@fluentui/react-icons';
 import { api } from '../api/client';
-import type { BuildRunRecord, ProjectRecord, ToolchainStatusResponse } from '../shared/types';
+import type {
+  BuildRunRecord,
+  JtagProbeScanResponse,
+  ProjectRecord,
+  ToolchainStatusResponse,
+} from '../shared/types';
 
 interface TargetSettingsPanelProps {
   project: ProjectRecord;
@@ -11,7 +21,7 @@ interface TargetSettingsPanelProps {
     patch: Partial<
       Pick<
         ProjectRecord,
-        'sshHost' | 'uartPort' | 'clockFreqMhz' | 'toolchainMode' | 'description'
+        'sshHost' | 'uartPort' | 'jtagServer' | 'clockFreqMhz' | 'toolchainMode' | 'description'
       >
     >
   ) => Promise<void>;
@@ -24,13 +34,33 @@ export default function TargetSettingsPanel({
   onSaveProject,
   onSelectBuildLogs,
 }: TargetSettingsPanelProps) {
-  const [sshHost, setSshHost] = useState(project.sshHost);
+  const [jtagServer, setJtagServer] = useState(project.jtagServer || 'tcp:127.0.0.1:3121');
   const [uartPort, setUartPort] = useState(project.uartPort);
+  const [sshHost, setSshHost] = useState(project.sshHost);
   const [clockFreqMhz, setClockFreqMhz] = useState(String(project.clockFreqMhz));
   const [toolchainMode, setToolchainMode] = useState<'mock' | 'real'>(project.toolchainMode);
   const [saved, setSaved] = useState(false);
   const [tcStatus, setTcStatus] = useState<ToolchainStatusResponse | null>(null);
   const [probing, setProbing] = useState(false);
+  const [jtagScan, setJtagScan] = useState<JtagProbeScanResponse | null>(null);
+  const [scanningJtag, setScanningJtag] = useState(false);
+
+  useEffect(() => {
+    setJtagServer(project.jtagServer || 'tcp:127.0.0.1:3121');
+    setUartPort(project.uartPort);
+    setSshHost(project.sshHost);
+    setClockFreqMhz(String(project.clockFreqMhz));
+    setToolchainMode(project.toolchainMode);
+    setJtagScan(null);
+    setSaved(false);
+  }, [
+    project.id,
+    project.jtagServer,
+    project.uartPort,
+    project.sshHost,
+    project.clockFreqMhz,
+    project.toolchainMode,
+  ]);
 
   const probeTools = async () => {
     setProbing(true);
@@ -44,14 +74,33 @@ export default function TargetSettingsPanel({
     }
   };
 
+  const handleScanJtag = async () => {
+    setScanningJtag(true);
+    try {
+      const res = await api.scanJtagProbes(jtagServer);
+      setJtagScan(res);
+    } catch (err) {
+      setJtagScan({
+        ok: false,
+        hwServerUrl: jtagServer,
+        probes: [],
+        rawOutput: '',
+        error: (err as Error).message,
+      });
+    } finally {
+      setScanningJtag(false);
+    }
+  };
+
   useEffect(() => {
     void probeTools();
   }, []);
 
   const handleSave = async () => {
     await onSaveProject({
-      sshHost,
+      jtagServer,
       uartPort,
+      sshHost,
       clockFreqMhz: Number(clockFreqMhz) || 50,
       toolchainMode,
     });
@@ -63,10 +112,10 @@ export default function TargetSettingsPanel({
     <div className="p-3.5 space-y-4 bg-white text-[12px]">
       <div className="border-b border-slate-100 pb-2">
         <div className="text-[13px] font-semibold text-slate-900">
-          Target Board &amp; Toolchain Configuration
+          Target Board &amp; JTAG Debug Probe Configuration
         </div>
         <div className="text-[11.5px] text-slate-500">
-          Configure Host PC to EBAZ4205 (XC7Z010-CLG400) transport and CLI runner mode.
+          Configure Xilinx Debug Probe (hw_server JTAG), UART Serial hint, and CLI runner mode.
         </div>
       </div>
 
@@ -77,16 +126,18 @@ export default function TargetSettingsPanel({
         <Field label="Operating System">
           <Input value="FreeRTOS v10.4.3 (ARM Cortex-A9)" readOnly />
         </Field>
-        <Field label="EBAZ4205 SSH IP / Host">
+        <Field label="Xilinx JTAG hw_server URL">
           <Input
             className="font-mono"
-            value={sshHost}
-            onChange={(_, d) => setSshHost(d.value)}
+            placeholder="tcp:127.0.0.1:3121"
+            value={jtagServer}
+            onChange={(_, d) => setJtagServer(d.value)}
           />
         </Field>
-        <Field label="UART Console Port">
+        <Field label="UART Serial Console Port">
           <Input
             className="font-mono"
+            placeholder="/dev/ttyUSB0 or COM3"
             value={uartPort}
             onChange={(_, d) => setUartPort(d.value)}
           />
@@ -111,9 +162,26 @@ export default function TargetSettingsPanel({
             />
           </div>
         </Field>
+        <Field label="Optional Linux SSH Host (Legacy)">
+          <Input
+            className="font-mono"
+            value={sshHost}
+            onChange={(_, d) => setSshHost(d.value)}
+          />
+        </Field>
       </div>
 
-      <div className="flex justify-end">
+      <div className="flex items-center justify-between gap-2">
+        <Button
+          size="small"
+          appearance="outline"
+          icon={<PlugConnected16Regular />}
+          disabled={scanningJtag}
+          onClick={() => void handleScanJtag()}
+        >
+          {scanningJtag ? 'Scanning JTAG...' : 'Scan JTAG Probes'}
+        </Button>
+
         <Button
           size="small"
           appearance="primary"
@@ -123,6 +191,32 @@ export default function TargetSettingsPanel({
           {saved ? 'Saved' : 'Save Target Settings'}
         </Button>
       </div>
+
+      {jtagScan && (
+        <div
+          className={`p-2.5 rounded border text-[11px] font-mono space-y-1 ${
+            jtagScan.ok
+              ? 'bg-emerald-50/60 border-emerald-200 text-emerald-900'
+              : 'bg-amber-50/70 border-amber-200 text-amber-900'
+          }`}
+        >
+          <div className="font-semibold">
+            {jtagScan.ok
+              ? `JTAG Chain Detected (${jtagScan.hwServerUrl})`
+              : `JTAG Probe Check (${jtagScan.hwServerUrl})`}
+          </div>
+          {jtagScan.error && <div className="text-red-700">{jtagScan.error}</div>}
+          {jtagScan.probes.length > 0 ? (
+            <div className="whitespace-pre-wrap text-[10.5px] leading-snug">
+              {jtagScan.probes.join('\n')}
+            </div>
+          ) : jtagScan.rawOutput ? (
+            <div className="whitespace-pre-wrap text-[10.5px] leading-snug">
+              {jtagScan.rawOutput}
+            </div>
+          ) : null}
+        </div>
+      )}
 
       {/* Host PC Local Toolchain Detection */}
       <div className="pt-2 border-t border-slate-200 space-y-2">
@@ -165,10 +259,9 @@ export default function TargetSettingsPanel({
         </div>
         <div className="text-[10.5px] text-slate-500 leading-snug">
           Real CLI mode invokes local <span className="font-mono">vivado</span>,{' '}
-          <span className="font-mono">xsct</span>, and <span className="font-mono">bootgen</span>{' '}
-          using generated <span className="font-mono">rtl/*.v</span>,{' '}
-          <span className="font-mono">design_1.tcl</span>, and{' '}
-          <span className="font-mono">vitis_build.tcl</span> in{' '}
+          <span className="font-mono">xsct</span>, and <span className="font-mono">hw_server</span>{' '}
+          for JTAG Debug Probe programming using generated <span className="font-mono">program_pl_jtag.tcl</span>{' '}
+          and <span className="font-mono">flash_jtag.tcl</span> in{' '}
           <span className="font-mono">data/artifacts/{project.id}</span>.
         </div>
       </div>

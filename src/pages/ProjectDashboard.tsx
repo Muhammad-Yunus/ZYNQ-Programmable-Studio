@@ -165,6 +165,7 @@ export default function ProjectDashboard() {
     if (!primary) return;
     if (section === 'graph') navigate(`/projects/${primary.id}`);
     if (section === 'pins') navigate(`/projects/${primary.id}?tab=pins`);
+    if (section === 'serial') navigate(`/projects/${primary.id}?tab=serial`);
     if (section === 'telemetry') navigate(`/projects/${primary.id}?tab=telemetry`);
     if (section === 'settings') navigate(`/projects/${primary.id}?tab=settings`);
   };

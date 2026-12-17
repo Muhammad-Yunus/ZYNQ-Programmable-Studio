@@ -106,6 +106,7 @@ export interface ProjectRecord {
   clockFreqMhz: number;
   sshHost: string;
   uartPort: string;
+  jtagServer: string;
   toolchainMode: ToolchainMode;
   status: ProjectStatus;
   createdAt: string;
@@ -151,6 +152,7 @@ export interface CodegenBundle {
   xdc: string;
   vitisTcl: string;
   flashJtagTcl: string;
+  programPlJtagTcl: string;
   makefile: string;
   verilogFiles: VerilogSourceFile[];
 }
@@ -167,14 +169,24 @@ export interface ToolchainStatusResponse {
   readyForVivado: boolean;
   readyForVitis: boolean;
   readyForBootgen: boolean;
+  readyForJtag: boolean;
   tools: {
     vivado: ToolchainBinaryInfo;
     xsct: ToolchainBinaryInfo;
     vitis: ToolchainBinaryInfo;
+    hwServer: ToolchainBinaryInfo;
     bootgen: ToolchainBinaryInfo;
     armGcc: ToolchainBinaryInfo;
     ssh: ToolchainBinaryInfo;
   };
+}
+
+export interface JtagProbeScanResponse {
+  ok: boolean;
+  hwServerUrl: string;
+  probes: string[];
+  rawOutput: string;
+  error?: string;
 }
 
 export interface ProjectDetailResponse {

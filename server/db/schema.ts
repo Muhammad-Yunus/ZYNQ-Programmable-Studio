@@ -9,6 +9,7 @@ export const projects = sqliteTable('projects', {
   clockFreqMhz: integer('clock_freq_mhz').notNull().default(50),
   sshHost: text('ssh_host').notNull().default('192.168.1.100'),
   uartPort: text('uart_port').notNull().default('/dev/ttyUSB0'),
+  jtagServer: text('jtag_server').notNull().default('tcp:127.0.0.1:3121'),
   toolchainMode: text('toolchain_mode').notNull().default('mock'),
   status: text('status').notNull().default('draft'), // 'draft' | 'bitstream_ready' | 'deployed'
   createdAt: text('created_at').notNull(),

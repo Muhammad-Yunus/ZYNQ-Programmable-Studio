@@ -4,7 +4,9 @@ import path from 'path';
 import { eq } from 'drizzle-orm';
 import { db } from '../db';
 import { buildRuns, pinMappings, projectGraphs, projects } from '../db/schema';
+import { getArtifactsBaseDir, serverLog } from '../logger';
 import type {
+  JtagProbeScanResponse,
   PinMapping,
   ProjectRecord,
   SchematicEdge,
@@ -16,12 +18,60 @@ import { buildBus } from './buildBus';
 import { generateAllCode } from './codeGenerator';
 
 const SAFE_SSH_HOST_RE = /^[a-zA-Z0-9._-]+$/;
+const SAFE_JTAG_SERVER_RE = /^((tcp:\/\/|tcp:)?[a-zA-Z0-9._-]+(:\d{1,5})?|auto|local)$/i;
 const SAFE_UART_PORT_RE = /^(\/dev\/[a-zA-Z0-9._-]+|COM\d{1,3})$/i;
+
+function normalizeJtagServerUrls(rawInput?: string): {
+  valid: boolean;
+  xsctUrl: string;
+  hwHostPort: string;
+  isAuto: boolean;
+  isLoopback: boolean;
+} {
+  const raw = (rawInput || 'tcp:127.0.0.1:3121').trim();
+  if (!SAFE_JTAG_SERVER_RE.test(raw)) {
+    return {
+      valid: false,
+      xsctUrl: '',
+      hwHostPort: '',
+      isAuto: false,
+      isLoopback: false,
+    };
+  }
+  if (/^(auto|local)$/i.test(raw)) {
+    return {
+      valid: true,
+      xsctUrl: 'auto',
+      hwHostPort: 'auto',
+      isAuto: true,
+      isLoopback: true,
+    };
+  }
+  const stripped = raw.replace(/^tcp:\/\//i, '').replace(/^tcp:/i, '');
+  const hwHostPort = stripped.includes(':') ? stripped : `${stripped}:3121`;
+  const host = hwHostPort.split(':')[0]?.toLowerCase() || '127.0.0.1';
+  const isLoopback = host === '127.0.0.1' || host === 'localhost' || host === '::1';
+  return {
+    valid: true,
+    xsctUrl: `tcp:${hwHostPort}`,
+    hwHostPort,
+    isAuto: false,
+    isLoopback,
+  };
+}
 
 function findInPath(names: string[]): string | null {
   const isWin = process.platform === 'win32';
   const finder = isWin ? 'where' : 'which';
-  for (const name of names) {
+  const queryNames = isWin
+    ? Array.from(
+        new Set(
+          names.flatMap((n) => (/\.(bat|exe|cmd)$/i.test(n) ? [n] : [`${n}.bat`, `${n}.exe`, n]))
+        )
+      )
+    : names;
+
+  for (const name of queryNames) {
     try {
       const res = spawnSync(finder, [name], { encoding: 'utf8', shell: false });
       if (res.status === 0 && res.stdout) {
@@ -31,7 +81,9 @@ function findInPath(names: string[]): string | null {
           .filter((l) => Boolean(l) && fs.existsSync(l));
         if (lines.length === 0) continue;
         if (isWin) {
-          const winExec = lines.find((l) => /\.(exe|bat|cmd)$/i.test(l));
+          const winExec =
+            lines.find((l) => /\.(bat|cmd)$/i.test(l)) ||
+            lines.find((l) => /\.exe$/i.test(l));
           if (winExec) return winExec;
         }
         return lines[0];
@@ -43,30 +95,74 @@ function findInPath(names: string[]): string | null {
   return null;
 }
 
+function getCandidateXilinxRoots(): string[] {
+  const isWin = process.platform === 'win32';
+  const roots: string[] = [];
+
+  for (const envDir of [
+    process.env.XILINX_VIVADO,
+    process.env.XILINX_VITIS,
+    process.env.XILINX_SDK,
+    process.env.XILINX_HLS,
+  ]) {
+    if (envDir && fs.existsSync(envDir)) {
+      roots.push(path.dirname(path.dirname(envDir)));
+    }
+  }
+
+  for (const binEnv of [
+    process.env.VIVADO_BIN,
+    process.env.XSCT_BIN,
+    process.env.VITIS_BIN,
+    process.env.HW_SERVER_BIN,
+  ]) {
+    if (binEnv && fs.existsSync(binEnv)) {
+      // <root>/<Product>/<ver>/bin/<tool> -> go up 3 levels
+      roots.push(path.dirname(path.dirname(path.dirname(path.dirname(binEnv)))));
+    }
+  }
+
+  if (isWin) {
+    // Check C:..Z: quickly for standard Xilinx / AMD / tools folders
+    for (let code = 67; code <= 90; code++) {
+      const drive = `${String.fromCharCode(code)}:\\`;
+      if (!fs.existsSync(drive)) continue;
+      for (const sub of ['Xilinx', 'AMD', 'tools\\Xilinx', 'tools\\AMD']) {
+        roots.push(path.join(drive, sub));
+      }
+    }
+    const pf = process.env.ProgramFiles || 'C:\\Program Files';
+    const userHome = process.env.USERPROFILE || '';
+    roots.push(
+      path.join(pf, 'Xilinx'),
+      path.join(pf, 'AMD'),
+      ...(userHome ? [path.join(userHome, 'Xilinx'), path.join(userHome, 'AMD')] : [])
+    );
+  } else {
+    roots.push(
+      '/tools/Xilinx',
+      '/tools/xilinx',
+      '/opt/Xilinx',
+      '/opt/xilinx',
+      '/tools/AMD',
+      '/opt/AMD',
+      '/opt/amd',
+      '/usr/local/Xilinx',
+      '/usr/local/xilinx',
+      '/data/Xilinx',
+      path.join(process.env.HOME || '/root', 'Xilinx'),
+      path.join(process.env.HOME || '/root', 'AMD')
+    );
+  }
+
+  return Array.from(new Set(roots));
+}
+
 function findInXilinxRoots(subDirs: string[], binName: string): string | null {
   const isWin = process.platform === 'win32';
   const ext = isWin ? '.bat' : '';
   const exeExt = isWin ? '.exe' : '';
-  const roots = isWin
-    ? ['C:\\Xilinx', 'D:\\Xilinx', 'E:\\Xilinx', 'C:\\AMD', 'D:\\AMD', 'E:\\AMD']
-    : [
-        '/tools/Xilinx',
-        '/tools/xilinx',
-        '/opt/Xilinx',
-        '/opt/xilinx',
-        '/tools/AMD',
-        '/opt/AMD',
-        '/usr/local/Xilinx',
-        '/usr/local/xilinx',
-        path.join(process.env.HOME || '/root', 'Xilinx'),
-        path.join(process.env.HOME || '/root', 'AMD'),
-      ];
-
-  for (const envDir of [process.env.XILINX_VIVADO, process.env.XILINX_VITIS]) {
-    if (envDir && fs.existsSync(envDir)) {
-      roots.unshift(path.dirname(path.dirname(envDir)));
-    }
-  }
+  const roots = getCandidateXilinxRoots();
 
   const tryBinDir = (binDir: string): string | null => {
     const candidates = isWin
@@ -82,6 +178,13 @@ function findInXilinxRoots(subDirs: string[], binName: string): string | null {
     return null;
   };
 
+  const gnuHostTag = isWin ? 'nt' : 'lin';
+  const tryArmGccInBase = (prodVerDir: string): string | null => {
+    if (binName !== 'arm-none-eabi-gcc') return null;
+    const armBinDir = path.join(prodVerDir, 'gnu', 'aarch32', gnuHostTag, 'gcc-arm-none-eabi', 'bin');
+    return tryBinDir(armBinDir);
+  };
+
   for (const root of roots) {
     if (!fs.existsSync(root)) continue;
 
@@ -92,7 +195,8 @@ function findInXilinxRoots(subDirs: string[], binName: string): string | null {
       try {
         const versions = fs.readdirSync(prodDir).sort().reverse();
         for (const ver of versions) {
-          const hit = tryBinDir(path.join(prodDir, ver, 'bin'));
+          const base = path.join(prodDir, ver);
+          const hit = tryArmGccInBase(base) || tryBinDir(path.join(base, 'bin'));
           if (hit) return hit;
         }
       } catch {
@@ -109,7 +213,8 @@ function findInXilinxRoots(subDirs: string[], binName: string): string | null {
         .reverse();
       for (const ver of entries) {
         for (const product of subDirs) {
-          const hit = tryBinDir(path.join(root, ver, product, 'bin'));
+          const base = path.join(root, ver, product);
+          const hit = tryArmGccInBase(base) || tryBinDir(path.join(base, 'bin'));
           if (hit) return hit;
         }
       }
@@ -126,12 +231,21 @@ function probeBinary(
   cmdNames: string[],
   xilinxProducts: string[] = []
 ): ToolchainBinaryInfo {
+  const isWin = process.platform === 'win32';
   const envOverride = process.env[envKey]?.trim();
   let resolved: string | null = null;
 
-  if (envOverride && fs.existsSync(envOverride)) {
-    resolved = envOverride;
-  } else {
+  if (envOverride) {
+    if (isWin && !/\.(bat|cmd|exe)$/i.test(envOverride)) {
+      if (fs.existsSync(`${envOverride}.bat`)) resolved = `${envOverride}.bat`;
+      else if (fs.existsSync(`${envOverride}.exe`)) resolved = `${envOverride}.exe`;
+      else if (fs.existsSync(envOverride)) resolved = envOverride;
+    } else if (fs.existsSync(envOverride)) {
+      resolved = envOverride;
+    }
+  }
+
+  if (!resolved) {
     resolved = findInPath(cmdNames);
     if (!resolved && xilinxProducts.length > 0) {
       resolved = findInXilinxRoots(xilinxProducts, cmdNames[0]);
@@ -154,10 +268,21 @@ function probeBinary(
 
 export function getLocalToolchainStatus(): ToolchainStatusResponse {
   const vivado = probeBinary('vivado', 'VIVADO_BIN', ['vivado'], ['Vivado']);
-  const xsct = probeBinary('xsct', 'XSCT_BIN', ['xsct'], ['Vitis', 'Vivado']);
+  const xsct = probeBinary('xsct', 'XSCT_BIN', ['xsct'], ['Vitis', 'Vivado', 'SDK']);
   const vitis = probeBinary('vitis', 'VITIS_BIN', ['vitis'], ['Vitis']);
-  const bootgen = probeBinary('bootgen', 'BOOTGEN_BIN', ['bootgen'], ['Vitis', 'Vivado']);
-  const armGcc = probeBinary('arm-none-eabi-gcc', 'ARM_GCC_BIN', ['arm-none-eabi-gcc']);
+  const hwServer = probeBinary(
+    'hw_server',
+    'HW_SERVER_BIN',
+    ['hw_server'],
+    ['Vivado', 'Vitis', 'Vivado_Lab', 'SDK']
+  );
+  const bootgen = probeBinary('bootgen', 'BOOTGEN_BIN', ['bootgen'], ['Vitis', 'Vivado', 'SDK']);
+  const armGcc = probeBinary(
+    'arm-none-eabi-gcc',
+    'ARM_GCC_BIN',
+    ['arm-none-eabi-gcc'],
+    ['Vitis', 'SDK']
+  );
   const ssh = probeBinary('ssh', 'SSH_BIN', ['ssh']);
 
   return {
@@ -165,10 +290,12 @@ export function getLocalToolchainStatus(): ToolchainStatusResponse {
     readyForVivado: vivado.available,
     readyForVitis: xsct.available || vitis.available,
     readyForBootgen: bootgen.available,
+    readyForJtag: xsct.available || vivado.available,
     tools: {
       vivado,
       xsct,
       vitis,
+      hwServer,
       bootgen,
       armGcc,
       ssh,
@@ -183,7 +310,7 @@ export function writeWorkspaceArtifacts(
   edges: SchematicEdge[],
   pins: PinMapping[]
 ) {
-  const artifactDir = path.resolve(process.cwd(), 'data', 'artifacts', String(projectId));
+  const artifactDir = path.join(getArtifactsBaseDir(), String(projectId));
   const rtlDir = path.join(artifactDir, 'rtl');
   const srcDir = path.join(artifactDir, 'src');
   const buildDir = path.join(artifactDir, 'build');
@@ -202,16 +329,81 @@ export function writeWorkspaceArtifacts(
   fs.writeFileSync(path.join(artifactDir, 'ebaz4205.xdc'), bundle.xdc, 'utf8');
   fs.writeFileSync(path.join(artifactDir, 'vitis_build.tcl'), bundle.vitisTcl, 'utf8');
   fs.writeFileSync(path.join(artifactDir, 'flash_jtag.tcl'), bundle.flashJtagTcl, 'utf8');
+  fs.writeFileSync(path.join(artifactDir, 'program_pl_jtag.tcl'), bundle.programPlJtagTcl, 'utf8');
   fs.writeFileSync(path.join(artifactDir, 'Makefile'), bundle.makefile, 'utf8');
 
   return { artifactDir, bundle };
+}
+
+/**
+ * Case-insensitive Windows-safe PATH merge.
+ * On Windows, process.env normally uses key 'Path' (not 'PATH'); spreading { ...process.env, PATH }
+ * produces duplicate keys where CreateProcess may pick the un-updated 'Path'.
+ */
+function buildToolEnv(): NodeJS.ProcessEnv {
+  const extraDirs = [
+    process.env.VIVADO_BIN,
+    process.env.XSCT_BIN,
+    process.env.VITIS_BIN,
+    process.env.HW_SERVER_BIN,
+    process.env.BOOTGEN_BIN,
+    process.env.ARM_GCC_BIN,
+  ]
+    .filter((p): p is string => Boolean(p && fs.existsSync(p)))
+    .map((p) => path.dirname(p));
+
+  const envCopy: NodeJS.ProcessEnv = { ...process.env };
+  const pathKey = Object.keys(envCopy).find((k) => k.toUpperCase() === 'PATH') || 'PATH';
+  const currentPath = envCopy[pathKey] || '';
+
+  if (extraDirs.length > 0) {
+    const merged = Array.from(
+      new Set([...extraDirs, ...currentPath.split(path.delimiter).filter(Boolean)])
+    ).join(path.delimiter);
+    for (const k of Object.keys(envCopy)) {
+      if (k.toUpperCase() === 'PATH') delete envCopy[k];
+    }
+    envCopy[path.delimiter === ';' ? 'Path' : 'PATH'] = merged;
+  }
+
+  return envCopy;
+}
+
+function killProcessTree(pid: number | undefined) {
+  if (!pid) return;
+  if (process.platform === 'win32') {
+    // On Windows, cmd.exe /c vivado.bat spawns child vivado.exe / xsct.exe / hw_server.exe;
+    // child.kill() alone leaves Xilinx executables orphaned locking JTAG/files.
+    try {
+      spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], {
+        stdio: 'ignore',
+        shell: false,
+      });
+    } catch {
+      // ignore taskkill error
+    }
+  } else {
+    try {
+      process.kill(pid, 'SIGTERM');
+      setTimeout(() => {
+        try {
+          process.kill(pid, 'SIGKILL');
+        } catch {
+          // already terminated
+        }
+      }, 500);
+    } catch {
+      // already terminated
+    }
+  }
 }
 
 function runSpawnedCommand(
   binPath: string,
   args: string[],
   cwd: string,
-  onLine: (line: string) => void
+  onLine: (line: string) => void,
+  timeoutMs?: number
 ): Promise<number> {
   return new Promise((resolve, reject) => {
     const isWinBat = process.platform === 'win32' && /\.(bat|cmd)$/i.test(binPath);
@@ -221,22 +413,62 @@ function runSpawnedCommand(
     const child = spawn(cmd, cmdArgs, {
       cwd,
       shell: false,
-      env: process.env,
+      env: buildToolEnv(),
     });
 
-    const flushBuffer = (chunk: Buffer, prefix = '') => {
-      const text = chunk.toString('utf8');
-      for (const raw of text.split(/\r?\n/)) {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    if (timeoutMs && timeoutMs > 0) {
+      timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        killProcessTree(child.pid);
+        resolve(124);
+      }, timeoutMs);
+    }
+
+    // Carry-over line buffering prevents partial Windows pipe chunks from splitting single log lines
+    let stdoutCarry = '';
+    let stderrCarry = '';
+
+    const handleChunk = (chunk: Buffer, isStderr: boolean) => {
+      const incoming = chunk.toString('utf8');
+      const combined = (isStderr ? stderrCarry : stdoutCarry) + incoming;
+      const lines = combined.split(/\r?\n/);
+      const tail = lines.pop() ?? '';
+      if (isStderr) stderrCarry = tail;
+      else stdoutCarry = tail;
+
+      for (const raw of lines) {
         const line = raw.trimEnd();
-        if (line.length > 0) onLine(prefix ? `${prefix}${line}` : line);
+        if (line.length > 0) onLine(isStderr ? `[STDERR] ${line}` : line);
       }
     };
 
-    child.stdout.on('data', (d: Buffer) => flushBuffer(d));
-    child.stderr.on('data', (d: Buffer) => flushBuffer(d, '[STDERR] '));
+    const flushCarries = () => {
+      if (stdoutCarry.trim().length > 0) onLine(stdoutCarry.trimEnd());
+      if (stderrCarry.trim().length > 0) onLine(`[STDERR] ${stderrCarry.trimEnd()}`);
+      stdoutCarry = '';
+      stderrCarry = '';
+    };
 
-    child.on('error', (err) => reject(err));
-    child.on('close', (code) => resolve(code ?? 1));
+    child.stdout.on('data', (d: Buffer) => handleChunk(d, false));
+    child.stderr.on('data', (d: Buffer) => handleChunk(d, true));
+
+    child.on('error', (err) => {
+      if (timer) clearTimeout(timer);
+      flushCarries();
+      if (settled) return;
+      settled = true;
+      reject(err);
+    });
+    child.on('close', (code) => {
+      if (timer) clearTimeout(timer);
+      flushCarries();
+      if (settled) return;
+      settled = true;
+      resolve(code ?? 1);
+    });
   });
 }
 
@@ -262,7 +494,16 @@ function loadProjectBundleInput(projectId: number) {
   return { project, nodes, edges, pins };
 }
 
-function createBuildLogger(buildId: number) {
+function describeFileStat(filePath: string): string {
+  try {
+    const st = fs.statSync(filePath);
+    return `present (${st.size.toLocaleString()} bytes, mtime ${st.mtime.toISOString()})`;
+  } catch {
+    return 'missing';
+  }
+}
+
+function createBuildLogger(buildId: number, stage: string, projectId: number, runLogFile?: string) {
   const logLines: string[] = [];
   const append = (line: string) => {
     logLines.push(line);
@@ -271,8 +512,45 @@ function createBuildLogger(buildId: number) {
       .where(eq(buildRuns.id, buildId))
       .run();
     buildBus.emitLine(buildId, line);
+    if (runLogFile) {
+      try {
+        fs.mkdirSync(path.dirname(runLogFile), { recursive: true });
+        fs.appendFileSync(runLogFile, `[${new Date().toISOString()}] ${line}\n`, 'utf8');
+      } catch {
+        // non-fatal
+      }
+    }
   };
-  return { logLines, append };
+
+  const fail = (startedAt: number, reason: string, hint?: string) => {
+    append(`[ERROR] ${reason}`);
+    if (hint) append(`[HINT] ${hint}`);
+    const durationMs = Date.now() - startedAt;
+    append(`[TRACE] Build #${buildId} (${stage}) FAILED in ${(durationMs / 1000).toFixed(2)}s.`);
+    serverLog('ERROR', `RUNNER:${stage}`, reason, { buildId, projectId, durationMs });
+    db.update(buildRuns)
+      .set({ status: 'failed', durationMs, logsText: logLines.join('\n') })
+      .where(eq(buildRuns.id, buildId))
+      .run();
+    buildBus.emitComplete(buildId, 'failed', null, durationMs);
+  };
+
+  const succeed = (startedAt: number, artifactPath: string) => {
+    const durationMs = Date.now() - startedAt;
+    append(`[OK] Build #${buildId} (${stage}) succeeded in ${(durationMs / 1000).toFixed(2)}s -> ${artifactPath}`);
+    serverLog('INFO', `RUNNER:${stage}`, `Succeeded -> ${artifactPath}`, {
+      buildId,
+      projectId,
+      durationMs,
+    });
+    db.update(buildRuns)
+      .set({ status: 'success', artifactPath, durationMs, logsText: logLines.join('\n') })
+      .where(eq(buildRuns.id, buildId))
+      .run();
+    buildBus.emitComplete(buildId, 'success', artifactPath, durationMs);
+  };
+
+  return { logLines, append, fail, succeed };
 }
 
 export async function runRealVivadoBuild(buildId: number, projectId: number) {
@@ -282,65 +560,68 @@ export async function runRealVivadoBuild(buildId: number, projectId: number) {
 
   const { project, nodes, edges, pins } = loaded;
   const projSafe = project.name.replace(/[^a-zA-Z0-9_]/g, '_');
-  const { append, logLines } = createBuildLogger(buildId);
+  const { artifactDir, bundle } = writeWorkspaceArtifacts(projectId, project, nodes, edges, pins);
+  const runLogFile = path.join(artifactDir, 'build', `run_${buildId}_vivado.log`);
+  const { append, fail, succeed } = createBuildLogger(buildId, 'vivado', projectId, runLogFile);
 
   try {
-    const { artifactDir, bundle } = writeWorkspaceArtifacts(projectId, project, nodes, edges, pins);
-    append(`[REAL CLI] Workspace prepared at ${artifactDir}`);
-    append(`[RTL] Exported ${bundle.verilogFiles.length} Verilog module(s) -> rtl/*.v, design_1.tcl, ebaz4205.xdc`);
-
     const status = getLocalToolchainStatus();
+    append(`[PREFLIGHT] Build #${buildId} | Project #${projectId} (${project.name}) | Platform: ${status.platform}`);
+    append(`[PREFLIGHT] Workspace cwd: ${artifactDir} (len=${artifactDir.length}) | Run log: ${runLogFile}`);
+    if (process.platform === 'win32' && artifactDir.length > 90) {
+      append(`[WARN] Windows path length (${artifactDir.length}) is deep; if Vivado hits MAX_PATH errors, set ARTIFACTS_DIR=C:\\zynq_ws in .env.`);
+    }
+    append(`[PREFLIGHT] RTL Modules: ${bundle.verilogFiles.length} file(s) | Vivado bin: ${status.tools.vivado.path || 'NOT FOUND'}`);
+
     if (!status.tools.vivado.available || !status.tools.vivado.path) {
-      append(`[ERROR] Xilinx Vivado executable was not found on this machine.`);
-      append(`[HINT] Install Vivado locally and ensure 'vivado' is in PATH (or set VIVADO_BIN=/tools/Xilinx/Vivado/2023.2/bin/vivado), or switch Mode to Mock Runner in Target & Flash Settings.`);
-      const durationMs = Date.now() - startedAt;
-      db.update(buildRuns)
-        .set({ status: 'failed', durationMs, logsText: logLines.join('\n') })
-        .where(eq(buildRuns.id, buildId))
-        .run();
-      buildBus.emitComplete(buildId, 'failed', null, durationMs);
+      fail(
+        startedAt,
+        'Xilinx Vivado executable was not found on this host.',
+        process.platform === 'win32'
+          ? 'Run "npm run setup:win" or set VIVADO_BIN=C:\\Xilinx\\Vivado\\2023.2\\bin\\vivado.bat in .env, or switch Mode to Mock Runner.'
+          : 'Install Vivado locally and set VIVADO_BIN in .env, or switch Mode to Mock Runner.'
+      );
       return;
     }
 
-    append(`[EXEC] ${status.tools.vivado.path} -mode batch -nojournal -nolog -source design_1.tcl`);
+    const vivadoLogFlag = path.join('build', `vivado_native_${buildId}.log`);
+    append(`[EXEC] ${status.tools.vivado.path} -mode batch -nojournal -log ${vivadoLogFlag} -source design_1.tcl`);
     const exitCode = await runSpawnedCommand(
       status.tools.vivado.path,
-      ['-mode', 'batch', '-nojournal', '-nolog', '-source', 'design_1.tcl'],
+      ['-mode', 'batch', '-nojournal', '-log', vivadoLogFlag, '-source', 'design_1.tcl'],
       artifactDir,
       append
     );
 
-    const durationMs = Date.now() - startedAt;
     if (exitCode !== 0) {
-      append(`[ERROR] Vivado exited with code ${exitCode}.`);
-      db.update(buildRuns)
-        .set({ status: 'failed', durationMs, logsText: logLines.join('\n') })
-        .where(eq(buildRuns.id, buildId))
-        .run();
-      buildBus.emitComplete(buildId, 'failed', null, durationMs);
+      fail(
+        startedAt,
+        `Vivado exited with code ${exitCode}. Inspect native Vivado log at ${path.join(artifactDir, vivadoLogFlag)}.`
+      );
       return;
     }
 
-    const artifactPath = `build/${projSafe}.bit, build/${projSafe}.xsa`;
-    db.update(buildRuns)
-      .set({ status: 'success', artifactPath, durationMs, logsText: logLines.join('\n') })
-      .where(eq(buildRuns.id, buildId))
-      .run();
+    const bitOut = path.join(artifactDir, 'build', `${projSafe}.bit`);
+    const xsaOut = path.join(artifactDir, 'build', `${projSafe}.xsa`);
+    append(`[POSTFLIGHT] ${projSafe}.bit: ${describeFileStat(bitOut)}`);
+    append(`[POSTFLIGHT] ${projSafe}.xsa: ${describeFileStat(xsaOut)}`);
+
+    if (!fs.existsSync(bitOut) || !fs.existsSync(xsaOut)) {
+      fail(
+        startedAt,
+        `Vivado returned exit 0, but expected artifacts (.bit / .xsa) are missing in ${path.join(artifactDir, 'build')}.`
+      );
+      return;
+    }
 
     db.update(projects)
       .set({ status: 'bitstream_ready', updatedAt: new Date().toISOString() })
       .where(eq(projects.id, projectId))
       .run();
 
-    buildBus.emitComplete(buildId, 'success', artifactPath, durationMs);
+    succeed(startedAt, `build/${projSafe}.bit, build/${projSafe}.xsa`);
   } catch (err) {
-    const durationMs = Date.now() - startedAt;
-    append(`[ERROR] Real Vivado build crashed: ${(err as Error).message}`);
-    db.update(buildRuns)
-      .set({ status: 'failed', durationMs, logsText: logLines.join('\n') })
-      .where(eq(buildRuns.id, buildId))
-      .run();
-    buildBus.emitComplete(buildId, 'failed', null, durationMs);
+    fail(startedAt, `Real Vivado build crashed: ${(err as Error).message}`);
   }
 }
 
@@ -351,35 +632,39 @@ export async function runRealVitisBuild(buildId: number, projectId: number) {
 
   const { project, nodes, edges, pins } = loaded;
   const projSafe = project.name.replace(/[^a-zA-Z0-9_]/g, '_');
-  const { append, logLines } = createBuildLogger(buildId);
+  const { artifactDir } = writeWorkspaceArtifacts(projectId, project, nodes, edges, pins);
+  const runLogFile = path.join(artifactDir, 'build', `run_${buildId}_vitis.log`);
+  const { append, fail, succeed } = createBuildLogger(buildId, 'vitis', projectId, runLogFile);
 
   try {
-    const { artifactDir } = writeWorkspaceArtifacts(projectId, project, nodes, edges, pins);
-    append(`[REAL CLI] Synced src/${projSafe}.c, vitis_build.tcl, Makefile -> ${artifactDir}`);
-
     const status = getLocalToolchainStatus();
+    const xsaFile = path.join(artifactDir, 'build', `${projSafe}.xsa`);
+
+    append(`[PREFLIGHT] Build #${buildId} | Project #${projectId} (${project.name}) | Platform: ${status.platform}`);
+    append(`[PREFLIGHT] Workspace cwd: ${artifactDir} (len=${artifactDir.length}) | Run log: ${runLogFile}`);
+    if (process.platform === 'win32' && artifactDir.length > 90) {
+      append(`[WARN] Windows path length (${artifactDir.length}) is deep; Vitis platform/BSP builds often fail above 260 chars. Consider ARTIFACTS_DIR=C:\\zynq_ws in .env.`);
+    }
+    append(`[PREFLIGHT] xsct: ${status.tools.xsct.path || 'NOT FOUND'} | bootgen: ${status.tools.bootgen.path || 'optional/missing'}`);
+    append(`[PREFLIGHT] Input XSA (${projSafe}.xsa): ${describeFileStat(xsaFile)}`);
+
     if (!status.tools.xsct.available || !status.tools.xsct.path) {
-      append(`[ERROR] Xilinx XSCT / Vitis CLI ('xsct') was not found on this machine.`);
-      append(`[HINT] Source <Xilinx>/Vitis/2023.2/settings64.sh or set XSCT_BIN before starting ZYNQ Programmable Studio.`);
-      const durationMs = Date.now() - startedAt;
-      db.update(buildRuns)
-        .set({ status: 'failed', durationMs, logsText: logLines.join('\n') })
-        .where(eq(buildRuns.id, buildId))
-        .run();
-      buildBus.emitComplete(buildId, 'failed', null, durationMs);
+      fail(
+        startedAt,
+        `Xilinx XSCT CLI ('xsct') was not found on this host.`,
+        process.platform === 'win32'
+          ? 'Run "npm run setup:win" or set XSCT_BIN=C:\\Xilinx\\Vitis\\2023.2\\bin\\xsct.bat in .env.'
+          : 'Source <Xilinx>/Vitis/2023.2/settings64.sh or set XSCT_BIN in .env.'
+      );
       return;
     }
 
-    const xsaFile = path.join(artifactDir, 'build', `${projSafe}.xsa`);
     if (!fs.existsSync(xsaFile)) {
-      append(`[ERROR] Hardware handoff archive missing: ${xsaFile}`);
-      append(`[HINT] Run "Vivado Bitstream" first in Real CLI mode so design_1.tcl exports build/${projSafe}.xsa.`);
-      const durationMs = Date.now() - startedAt;
-      db.update(buildRuns)
-        .set({ status: 'failed', durationMs, logsText: logLines.join('\n') })
-        .where(eq(buildRuns.id, buildId))
-        .run();
-      buildBus.emitComplete(buildId, 'failed', null, durationMs);
+      fail(
+        startedAt,
+        `Hardware handoff archive missing: ${xsaFile}`,
+        'Run "Vivado Bitstream" first in Real CLI mode so design_1.tcl exports build/<project>.xsa.'
+      );
       return;
     }
 
@@ -392,13 +677,17 @@ export async function runRealVitisBuild(buildId: number, projectId: number) {
     );
 
     if (exitCode !== 0) {
-      const durationMs = Date.now() - startedAt;
-      append(`[ERROR] XSCT exited with code ${exitCode}.`);
-      db.update(buildRuns)
-        .set({ status: 'failed', durationMs, logsText: logLines.join('\n') })
-        .where(eq(buildRuns.id, buildId))
-        .run();
-      buildBus.emitComplete(buildId, 'failed', null, durationMs);
+      fail(
+        startedAt,
+        `XSCT exited with code ${exitCode}. See complete trace above or ${runLogFile}.`
+      );
+      return;
+    }
+
+    const elfOut = path.join(artifactDir, 'build', 'ebaz_freertos.elf');
+    append(`[POSTFLIGHT] ebaz_freertos.elf: ${describeFileStat(elfOut)}`);
+    if (!fs.existsSync(elfOut)) {
+      fail(startedAt, `XSCT exited 0, but build/ebaz_freertos.elf was not produced.`);
       return;
     }
 
@@ -413,33 +702,180 @@ export async function runRealVitisBuild(buildId: number, projectId: number) {
         artifactDir,
         append
       );
-      if (bgCode === 0) {
+      if (bgCode === 0 && fs.existsSync(path.join(artifactDir, 'build', 'BOOT.BIN'))) {
         artifactPath = `build/ebaz_freertos.elf, build/BOOT.BIN`;
+      } else {
+        append(`[WARN] bootgen exited with code ${bgCode}; BOOT.BIN skipped (JTAG deploy still works via ebaz_freertos.elf).`);
       }
     }
 
-    const durationMs = Date.now() - startedAt;
-    db.update(buildRuns)
-      .set({ status: 'success', artifactPath, durationMs, logsText: logLines.join('\n') })
-      .where(eq(buildRuns.id, buildId))
-      .run();
-
-    buildBus.emitComplete(buildId, 'success', artifactPath, durationMs);
+    succeed(startedAt, artifactPath);
   } catch (err) {
-    const durationMs = Date.now() - startedAt;
-    append(`[ERROR] Real Vitis/XSCT build crashed: ${(err as Error).message}`);
-    db.update(buildRuns)
-      .set({ status: 'failed', durationMs, logsText: logLines.join('\n') })
-      .where(eq(buildRuns.id, buildId))
-      .run();
-    buildBus.emitComplete(buildId, 'failed', null, durationMs);
+    fail(startedAt, `Real Vitis/XSCT build crashed: ${(err as Error).message}`);
   }
+}
+
+export async function scanJtagProbes(
+  hwServerUrl = 'tcp:127.0.0.1:3121'
+): Promise<JtagProbeScanResponse> {
+  const parsed = normalizeJtagServerUrls(hwServerUrl);
+  if (!parsed.valid) {
+    return {
+      ok: false,
+      hwServerUrl: hwServerUrl.trim(),
+      probes: [],
+      rawOutput: '',
+      error: `Invalid Xilinx hw_server URL "${hwServerUrl}". Expected format like tcp:127.0.0.1:3121 or auto.`,
+    };
+  }
+
+  const status = getLocalToolchainStatus();
+  const lines: string[] = [];
+  const tmpDir = path.join(getArtifactsBaseDir(), '_jtag_tmp');
+  fs.mkdirSync(tmpDir, { recursive: true });
+
+  // Always write Tcl script files (never pass inline Tcl via -eval to .bat on Windows cmd.exe)
+  if (status.tools.xsct.available && status.tools.xsct.path) {
+    const tmpTcl = path.join(tmpDir, `scan_${Date.now()}.tcl`);
+    const connectLine = parsed.isAuto
+      ? 'connect'
+      : parsed.isLoopback
+      ? `if {[catch {connect -url ${parsed.xsctUrl}} cerr]} { puts "Note: $cerr; starting local hw_server..."; connect }`
+      : `connect -url ${parsed.xsctUrl}`;
+    const tclBody = `${connectLine}\nputs [targets]\ndisconnect\n`;
+
+    try {
+      fs.writeFileSync(tmpTcl, tclBody, 'utf8');
+      serverLog('INFO', 'JTAG_SCAN', `Running XSCT JTAG scan via ${tmpTcl}`, {
+        bin: status.tools.xsct.path,
+        url: parsed.xsctUrl,
+      });
+
+      const code = await runSpawnedCommand(
+        status.tools.xsct.path,
+        [tmpTcl],
+        tmpDir,
+        (l) => lines.push(l),
+        12000
+      );
+
+      const rawOutput = lines.join('\n');
+      const probes = lines.filter((l) =>
+        /\b(APU|ARM|xc7z|arm_dap|Cortex|Digilent|Xilinx|JTAG|Platform)\b/i.test(l)
+      );
+
+      if (code === 124) {
+        return {
+          ok: false,
+          hwServerUrl: parsed.xsctUrl,
+          probes,
+          rawOutput,
+          error: `JTAG probe scan timed out waiting for hw_server (${parsed.xsctUrl}).`,
+        };
+      }
+
+      return {
+        ok: code === 0,
+        hwServerUrl: parsed.xsctUrl,
+        probes,
+        rawOutput,
+        error: code !== 0 ? `XSCT exited with code ${code}` : undefined,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        hwServerUrl: parsed.xsctUrl,
+        probes: [],
+        rawOutput: lines.join('\n'),
+        error: (err as Error).message,
+      };
+    } finally {
+      try {
+        if (fs.existsSync(tmpTcl)) fs.unlinkSync(tmpTcl);
+      } catch {
+        // ignore cleanup error
+      }
+    }
+  }
+
+  if (status.tools.vivado.available && status.tools.vivado.path) {
+    const tmpTcl = path.join(tmpDir, `vivado_scan_${Date.now()}.tcl`);
+    const vivadoScanTcl = `open_hw_manager
+${
+  parsed.isAuto
+    ? 'connect_hw_server -allow_non_jtag'
+    : parsed.isLoopback
+    ? `if {[catch {connect_hw_server -url ${parsed.hwHostPort} -allow_non_jtag}]} { connect_hw_server -allow_non_jtag }`
+    : `connect_hw_server -url ${parsed.hwHostPort} -allow_non_jtag`
+}
+set ts [get_hw_targets]
+puts "HW_TARGETS: $ts"
+if {[llength $ts] > 0} {
+  open_hw_target [lindex $ts 0]
+  puts "HW_DEVICES: [get_hw_devices]"
+  catch {close_hw_target}
+}
+catch {disconnect_hw_server}
+catch {close_hw_manager}
+`;
+    try {
+      fs.writeFileSync(tmpTcl, vivadoScanTcl, 'utf8');
+      serverLog('INFO', 'JTAG_SCAN', `Running Vivado JTAG scan via ${tmpTcl}`, {
+        bin: status.tools.vivado.path,
+        url: parsed.hwHostPort,
+      });
+      const code = await runSpawnedCommand(
+        status.tools.vivado.path,
+        ['-mode', 'batch', '-nojournal', '-nolog', '-source', tmpTcl],
+        tmpDir,
+        (l) => lines.push(l),
+        16000
+      );
+      const rawOutput = lines.join('\n');
+      const probes = lines.filter((l) => /HW_TARGETS:|HW_DEVICES:|xc7z|arm_dap/i.test(l));
+      return {
+        ok: code === 0,
+        hwServerUrl: parsed.xsctUrl,
+        probes,
+        rawOutput,
+        error:
+          code === 124
+            ? `Vivado JTAG scan timed out (${parsed.hwHostPort}).`
+            : code !== 0
+            ? `Vivado exited with code ${code}`
+            : undefined,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        hwServerUrl: parsed.xsctUrl,
+        probes: [],
+        rawOutput: lines.join('\n'),
+        error: (err as Error).message,
+      };
+    } finally {
+      try {
+        if (fs.existsSync(tmpTcl)) fs.unlinkSync(tmpTcl);
+      } catch {
+        // ignore cleanup error
+      }
+    }
+  }
+
+  return {
+    ok: false,
+    hwServerUrl: parsed.xsctUrl,
+    probes: [],
+    rawOutput: '',
+    error:
+      'Neither Xilinx XSCT nor Vivado CLI was found on this machine. Install Vivado/Vitis or set XSCT_BIN / VIVADO_BIN to scan live JTAG Debug Probes.',
+  };
 }
 
 export async function runRealFlashTarget(
   buildId: number,
   projectId: number,
-  transport: 'ssh' | 'uart' | 'both' | 'jtag' = 'both'
+  transport: 'jtag_pl' | 'jtag_all' | 'jtag' | 'ssh' | 'uart' | 'both' = 'jtag_all'
 ) {
   const startedAt = Date.now();
   const loaded = loadProjectBundleInput(projectId);
@@ -447,68 +883,146 @@ export async function runRealFlashTarget(
 
   const { project, nodes, edges, pins } = loaded;
   const projSafe = project.name.replace(/[^a-zA-Z0-9_]/g, '_');
-  const { append, logLines } = createBuildLogger(buildId);
+  const parsedJtag = normalizeJtagServerUrls(project.jtagServer);
+  const { artifactDir } = writeWorkspaceArtifacts(projectId, project, nodes, edges, pins);
+  const runLogFile = path.join(artifactDir, 'build', `run_${buildId}_flash_${transport}.log`);
+  const { append, fail, succeed } = createBuildLogger(buildId, `flash:${transport}`, projectId, runLogFile);
 
   try {
-    const { artifactDir } = writeWorkspaceArtifacts(projectId, project, nodes, edges, pins);
     const status = getLocalToolchainStatus();
+    const isJtagPlOnly = transport === 'jtag_pl';
+    const isJtagFull = transport === 'jtag_all' || transport === 'jtag' || transport === 'both';
 
     const bitFile = path.join(artifactDir, 'build', `${projSafe}.bit`);
     const elfFile = path.join(artifactDir, 'build', 'ebaz_freertos.elf');
-    if (!fs.existsSync(bitFile) || !fs.existsSync(elfFile)) {
-      append(`[ERROR] Missing build artifacts (${projSafe}.bit and/or ebaz_freertos.elf). Run Vivado & Vitis builds first.`);
-      const durationMs = Date.now() - startedAt;
-      db.update(buildRuns)
-        .set({ status: 'failed', durationMs, logsText: logLines.join('\n') })
-        .where(eq(buildRuns.id, buildId))
-        .run();
-      buildBus.emitComplete(buildId, 'failed', null, durationMs);
+    const xsaFile = path.join(artifactDir, 'build', `${projSafe}.xsa`);
+
+    append(`[PREFLIGHT] Flash #${buildId} | Transport: ${transport} | Platform: ${status.platform}`);
+    append(`[PREFLIGHT] Workspace cwd: ${artifactDir} | Run log: ${runLogFile}`);
+    append(`[PREFLIGHT] JTAG hw_server: ${parsedJtag.xsctUrl} | vivado: ${status.tools.vivado.path || 'missing'} | xsct: ${status.tools.xsct.path || 'missing'} | hw_server: ${status.tools.hwServer.path || 'missing'}`);
+    append(`[PREFLIGHT] ${projSafe}.bit: ${describeFileStat(bitFile)} | ebaz_freertos.elf: ${describeFileStat(elfFile)} | .xsa: ${describeFileStat(xsaFile)}`);
+
+    if ((isJtagPlOnly || isJtagFull) && !parsedJtag.valid) {
+      fail(startedAt, `Invalid Xilinx JTAG hw_server URL: ${project.jtagServer}`);
       return;
     }
 
-    // Prefer JTAG deployment via XSCT for bare-metal/FreeRTOS on EBAZ4205
-    if (transport === 'jtag' || (transport === 'both' && status.tools.xsct.available)) {
-      if (!status.tools.xsct.available || !status.tools.xsct.path) {
-        append(`[ERROR] JTAG flashing requires Xilinx 'xsct' + hw_server connected to EBAZ4205.`);
-        const durationMs = Date.now() - startedAt;
-        db.update(buildRuns)
-          .set({ status: 'failed', durationMs, logsText: logLines.join('\n') })
-          .where(eq(buildRuns.id, buildId))
-          .run();
-        buildBus.emitComplete(buildId, 'failed', null, durationMs);
+    if (!fs.existsSync(bitFile)) {
+      fail(
+        startedAt,
+        `Missing PL bitstream (${bitFile}).`,
+        'Run "Vivado Bitstream" or upload a .bit file via "Upload .bit/.hwh" first.'
+      );
+      return;
+    }
+
+    if (isJtagFull && !fs.existsSync(elfFile)) {
+      fail(
+        startedAt,
+        `Missing FreeRTOS firmware ELF (${elfFile}).`,
+        'Run "Build (C/C++ SDK)" first so Vitis builds build/ebaz_freertos.elf.'
+      );
+      return;
+    }
+
+    if (isJtagPlOnly) {
+      if (status.tools.vivado.available && status.tools.vivado.path) {
+        append(`[JTAG] Programming PL Bitstream via Vivado Hardware Manager Debug Probe (${parsedJtag.hwHostPort})...`);
+        append(`[EXEC] ${status.tools.vivado.path} -mode batch -nojournal -nolog -source program_pl_jtag.tcl`);
+        const code = await runSpawnedCommand(
+          status.tools.vivado.path,
+          ['-mode', 'batch', '-nojournal', '-nolog', '-source', 'program_pl_jtag.tcl'],
+          artifactDir,
+          append
+        );
+        if (code !== 0) {
+          fail(
+            startedAt,
+            `Vivado Hardware Manager JTAG programming failed (exit ${code}).`,
+            'Verify JTAG USB cable power, Digilent/Xilinx drivers, and click "Scan JTAG Probes" in Target & Flash Settings.'
+          );
+          return;
+        }
+      } else if (status.tools.xsct.available && status.tools.xsct.path) {
+        // Never use inline -eval on Windows cmd.exe; write a clean temporary Tcl script file
+        const tmpPlTcl = path.join(artifactDir, `_xsct_pl_${buildId}.tcl`);
+        const connectCmd = parsedJtag.isAuto
+          ? 'connect'
+          : parsedJtag.isLoopback
+          ? `if {[catch {connect -url ${parsedJtag.xsctUrl}}]} { connect }`
+          : `connect -url ${parsedJtag.xsctUrl}`;
+        const xsctScript = `${connectCmd}\ntargets -set -nocase -filter {name =~ "*APU*"}\nrst -system\nafter 500\nfpga -file ./build/${projSafe}.bit\ndisconnect\n`;
+
+        try {
+          fs.writeFileSync(tmpPlTcl, xsctScript, 'utf8');
+          append(`[JTAG] Programming PL Bitstream via XSCT Debug Probe (${parsedJtag.xsctUrl})...`);
+          append(`[EXEC] ${status.tools.xsct.path} ${path.basename(tmpPlTcl)}`);
+          const code = await runSpawnedCommand(
+            status.tools.xsct.path,
+            [path.basename(tmpPlTcl)],
+            artifactDir,
+            append
+          );
+          if (code !== 0) {
+            fail(startedAt, `XSCT PL JTAG programming failed (exit ${code}). Check JTAG Debug Probe & hw_server.`);
+            return;
+          }
+        } finally {
+          try {
+            if (fs.existsSync(tmpPlTcl)) fs.unlinkSync(tmpPlTcl);
+          } catch {
+            // ignore
+          }
+        }
+      } else {
+        fail(
+          startedAt,
+          'Neither Vivado nor XSCT was found on host.',
+          'Xilinx JTAG Debug Probe requires Vivado Hardware Manager or Vitis XSCT + hw_server.'
+        );
         return;
       }
 
-      append(`[EXEC] ${status.tools.xsct.path} flash_jtag.tcl (Programming PL + FreeRTOS ELF via JTAG)`);
+      db.update(projects)
+        .set({ status: 'bitstream_ready', updatedAt: new Date().toISOString() })
+        .where(eq(projects.id, projectId))
+        .run();
+      succeed(startedAt, `build/${projSafe}.bit`);
+      return;
+    }
+
+    if (isJtagFull) {
+      if (!status.tools.xsct.available || !status.tools.xsct.path) {
+        fail(
+          startedAt,
+          `Vitis JTAG deployment requires Xilinx 'xsct' + hw_server connected to Xilinx Debug Probe (${parsedJtag.xsctUrl}).`
+        );
+        return;
+      }
+
+      append(`[JTAG] Connecting to Xilinx Debug Probe via hw_server (${parsedJtag.xsctUrl})...`);
+      append(`[EXEC] ${status.tools.xsct.path} flash_jtag.tcl`);
       const code = await runSpawnedCommand(
         status.tools.xsct.path,
         ['flash_jtag.tcl'],
         artifactDir,
         append
       );
-      const durationMs = Date.now() - startedAt;
       if (code !== 0) {
-        append(`[ERROR] JTAG deploy failed (exit ${code}). Check JTAG cable / hw_server.`);
-        db.update(buildRuns)
-          .set({ status: 'failed', durationMs, logsText: logLines.join('\n') })
-          .where(eq(buildRuns.id, buildId))
-          .run();
-        buildBus.emitComplete(buildId, 'failed', null, durationMs);
+        fail(
+          startedAt,
+          `JTAG deploy failed (exit ${code}).`,
+          'Check Xilinx JTAG Debug Probe cable, EBAZ4205 power, ps7_init.tcl / XSA existence, and hw_server.'
+        );
         return;
       }
-    } else if (transport === 'ssh' || transport === 'both') {
+    } else if (transport === 'ssh') {
       if (!SAFE_SSH_HOST_RE.test(project.sshHost)) {
         throw new Error(`Invalid SSH host format: ${project.sshHost}`);
       }
       const scpPath = findInPath(['scp']);
       if (!scpPath || !status.tools.ssh.path) {
-        append(`[ERROR] 'ssh'/'scp' binaries not found on host, and no XSCT JTAG available.`);
-        const durationMs = Date.now() - startedAt;
-        db.update(buildRuns)
-          .set({ status: 'failed', durationMs, logsText: logLines.join('\n') })
-          .where(eq(buildRuns.id, buildId))
-          .run();
-        buildBus.emitComplete(buildId, 'failed', null, durationMs);
+        fail(startedAt, `'ssh'/'scp' binaries not found on host.`);
         return;
       }
       append(`[EXEC] scp build/${projSafe}.bit root@${project.sshHost}:/lib/firmware/`);
@@ -519,13 +1033,7 @@ export async function runRealFlashTarget(
         append
       );
       if (scpCode !== 0) {
-        const durationMs = Date.now() - startedAt;
-        append(`[ERROR] SCP transfer failed (exit ${scpCode}).`);
-        db.update(buildRuns)
-          .set({ status: 'failed', durationMs, logsText: logLines.join('\n') })
-          .where(eq(buildRuns.id, buildId))
-          .run();
-        buildBus.emitComplete(buildId, 'failed', null, durationMs);
+        fail(startedAt, `SCP transfer failed (exit ${scpCode}).`);
         return;
       }
       append(`[EXEC] ssh root@${project.sshHost} fpga_manager load`);
@@ -541,43 +1049,23 @@ export async function runRealFlashTarget(
         append
       );
       if (sshCode !== 0) {
-        const durationMs = Date.now() - startedAt;
-        append(`[ERROR] SSH fpga_manager command failed (exit ${sshCode}).`);
-        db.update(buildRuns)
-          .set({ status: 'failed', durationMs, logsText: logLines.join('\n') })
-          .where(eq(buildRuns.id, buildId))
-          .run();
-        buildBus.emitComplete(buildId, 'failed', null, durationMs);
+        fail(startedAt, `SSH fpga_manager command failed (exit ${sshCode}).`);
         return;
       }
     } else if (transport === 'uart') {
       if (!SAFE_UART_PORT_RE.test(project.uartPort)) {
         throw new Error(`Invalid UART port format: ${project.uartPort}`);
       }
-      append(`[INFO] FreeRTOS bare-metal flashing over UART alone is not supported by Zynq BootROM unless JTAG or SD BOOT.BIN is used.`);
-      append(`[INFO] UART monitor ready on ${project.uartPort} (115200 8N1). Use JTAG or copy build/BOOT.BIN to MicroSD.`);
+      append(`[INFO] Use the Serial Client tab below to open ${project.uartPort} (115200 8N1) and view live Zynq PS UART1 output.`);
     }
-
-    const durationMs = Date.now() - startedAt;
-    const artifactPath = `build/${projSafe}.bit, build/ebaz_freertos.elf`;
-    db.update(buildRuns)
-      .set({ status: 'success', artifactPath, durationMs, logsText: logLines.join('\n') })
-      .where(eq(buildRuns.id, buildId))
-      .run();
 
     db.update(projects)
       .set({ status: 'deployed', updatedAt: new Date().toISOString() })
       .where(eq(projects.id, projectId))
       .run();
 
-    buildBus.emitComplete(buildId, 'success', artifactPath, durationMs);
+    succeed(startedAt, `build/${projSafe}.bit, build/ebaz_freertos.elf`);
   } catch (err) {
-    const durationMs = Date.now() - startedAt;
-    append(`[ERROR] Real target deploy failed: ${(err as Error).message}`);
-    db.update(buildRuns)
-      .set({ status: 'failed', durationMs, logsText: logLines.join('\n') })
-      .where(eq(buildRuns.id, buildId))
-      .run();
-    buildBus.emitComplete(buildId, 'failed', null, durationMs);
+    fail(startedAt, `Real target deploy failed: ${(err as Error).message}`);
   }
 }

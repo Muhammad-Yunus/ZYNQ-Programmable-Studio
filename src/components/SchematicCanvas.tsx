@@ -552,6 +552,53 @@ export default function SchematicCanvas({
     return () => el.removeEventListener('wheel', onWheel);
   }, []);
 
+  const handleDeleteSelected = useCallback(() => {
+    if (selectedEdgeId) {
+      onEdgesChange(edges.filter((ed) => ed.id !== selectedEdgeId));
+      onSelectEdge(null);
+      return;
+    }
+    if (selectedNodeId) {
+      const nextNodes = nodes.filter((n) => n.id !== selectedNodeId);
+      onNodesChange(nextNodes, true);
+      onSelectNode(null);
+    }
+  }, [edges, nodes, onEdgesChange, onNodesChange, onSelectEdge, onSelectNode, selectedEdgeId, selectedNodeId]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const active = document.activeElement as HTMLElement | null;
+      const tag = active?.tagName;
+      if (
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        active?.isContentEditable
+      ) {
+        return;
+      }
+
+      if (e.key === 'Escape') {
+        if (pendingWire) {
+          setPendingWire(null);
+          setMouseWorld(null);
+        } else {
+          onSelectNode(null);
+          onSelectEdge(null);
+        }
+        return;
+      }
+
+      if ((e.key === 'Delete' || e.key === 'Backspace') && (selectedNodeId || selectedEdgeId)) {
+        e.preventDefault();
+        handleDeleteSelected();
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleDeleteSelected, onSelectEdge, onSelectNode, pendingWire, selectedEdgeId, selectedNodeId]);
+
   const handleCanvasMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
     if (e.target === containerRef.current || (e.target as HTMLElement).dataset.canvasBg === 'true') {
       onSelectNode(null);
@@ -676,23 +723,6 @@ export default function SchematicCanvas({
     if (!item) return;
     const world = clientToWorld(e.clientX, e.clientY);
     onDropLibraryBlock(item, world.x - NODE_WIDTH / 2, world.y - 40);
-  };
-
-  const handleDeleteSelected = () => {
-    if (selectedEdgeId) {
-      onEdgesChange(edges.filter((ed) => ed.id !== selectedEdgeId));
-      onSelectEdge(null);
-      return;
-    }
-    if (selectedNodeId) {
-      const nextNodes = nodes.filter((n) => n.id !== selectedNodeId);
-      const nextEdges = edges.filter(
-        (ed) => ed.source !== selectedNodeId && ed.target !== selectedNodeId
-      );
-      onNodesChange(nextNodes, true);
-      onEdgesChange(nextEdges);
-      onSelectNode(null);
-    }
   };
 
   const handleAutoLayout = () => {

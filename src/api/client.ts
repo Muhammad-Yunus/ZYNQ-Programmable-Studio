@@ -49,7 +49,14 @@ export const api = {
     payload: Partial<
       Pick<
         ProjectRecord,
-        'name' | 'description' | 'sshHost' | 'uartPort' | 'clockFreqMhz' | 'toolchainMode' | 'status'
+        | 'name'
+        | 'description'
+        | 'sshHost'
+        | 'uartPort'
+        | 'jtagServer'
+        | 'clockFreqMhz'
+        | 'toolchainMode'
+        | 'status'
       >
     >
   ) =>
@@ -79,7 +86,9 @@ export const api = {
     jsonFetch<{
       importedNode: SchematicNode;
       nodes: SchematicNode[];
+      project?: ProjectRecord;
       codegen: CodegenBundle;
+      savedArtifactPath?: string | null;
       detectedModules: string[];
     }>(`/api/projects/${id}/import-hwh`, {
       method: 'POST',
@@ -96,7 +105,10 @@ export const api = {
       method: 'POST',
     }),
 
-  triggerFlash: (id: number, transport: 'ssh' | 'uart' | 'both' | 'jtag' = 'both') =>
+  triggerFlash: (
+    id: number,
+    transport: 'jtag_pl' | 'jtag_all' | 'jtag' | 'ssh' | 'uart' | 'both' = 'jtag_all'
+  ) =>
     jsonFetch<{ buildId: number; build: BuildRunRecord }>(`/api/projects/${id}/flash`, {
       method: 'POST',
       body: JSON.stringify({ transport }),
@@ -105,4 +117,10 @@ export const api = {
   listBuilds: (id: number) => jsonFetch<BuildRunRecord[]>(`/api/projects/${id}/builds`),
 
   getToolchainStatus: () => jsonFetch<ToolchainStatusResponse>('/api/toolchain/status'),
+
+  scanJtagProbes: (jtagServer = 'tcp:127.0.0.1:3121') =>
+    jsonFetch<import('../shared/types').JtagProbeScanResponse>('/api/toolchain/jtag-scan', {
+      method: 'POST',
+      body: JSON.stringify({ jtagServer }),
+    }),
 };

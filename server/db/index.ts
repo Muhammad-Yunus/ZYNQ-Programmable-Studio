@@ -25,6 +25,7 @@ sqlite.exec(`
     clock_freq_mhz INTEGER NOT NULL DEFAULT 50,
     ssh_host TEXT NOT NULL DEFAULT '192.168.1.100',
     uart_port TEXT NOT NULL DEFAULT '/dev/ttyUSB0',
+    jtag_server TEXT NOT NULL DEFAULT 'tcp:127.0.0.1:3121',
     toolchain_mode TEXT NOT NULL DEFAULT 'mock',
     status TEXT NOT NULL DEFAULT 'draft',
     created_at TEXT NOT NULL,
@@ -60,5 +61,10 @@ sqlite.exec(`
     created_at TEXT NOT NULL
   );
 `);
+
+const projectCols = sqlite.prepare(`PRAGMA table_info(projects)`).all() as Array<{ name: string }>;
+if (!projectCols.some((c) => c.name === 'jtag_server')) {
+  sqlite.exec(`ALTER TABLE projects ADD COLUMN jtag_server TEXT NOT NULL DEFAULT 'tcp:127.0.0.1:3121'`);
+}
 
 export const db = drizzle(sqlite, { schema });

@@ -37,7 +37,7 @@ export async function runMockVitisBuild(buildId: number, projectId: number) {
   const artifactDir = path.resolve(process.cwd(), 'data', 'artifacts', String(projectId));
   fs.mkdirSync(artifactDir, { recursive: true });
   fs.writeFileSync(path.join(artifactDir, `${projSafe}.c`), generateFreeRtosC(project, nodes, pins), 'utf8');
-  fs.writeFileSync(path.join(artifactDir, 'vitis_build.tcl'), generateVitisTcl(project), 'utf8');
+  fs.writeFileSync(path.join(artifactDir, 'vitis_build.tcl'), generateVitisTcl(project, nodes), 'utf8');
 
   const logLines: string[] = [];
   const append = (line: string) => {
@@ -62,7 +62,7 @@ export async function runMockVitisBuild(buildId: number, projectId: number) {
     [260, `[2/4] arm-none-eabi-gcc -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard -O3 -c ${projSafe}.c -o build/${projSafe}.o`],
     [280, `[3/4] arm-none-eabi-gcc -mcpu=cortex-a9 -Wl,-T,lscript.ld build/${projSafe}.o -o build/ebaz_freertos.elf`],
     [220, `[4/4] Linking firmware: build/ebaz_freertos.elf (Text: ${textKb} KB, Data: ${dataKb} KB, BSS: ${bssKb} KB)`],
-    [140, `[OK] Build succeeded. Ready to flash via SSH (${project.sshHost}) or UART (${project.uartPort}).`],
+    [140, `[OK] Build succeeded. Ready to deploy via Xilinx JTAG Debug Probe (${project.jtagServer || 'tcp:127.0.0.1:3121'}).`],
   ];
 
   try {
@@ -104,7 +104,7 @@ export async function runMockVitisBuild(buildId: number, projectId: number) {
 export async function runMockFlashTarget(
   buildId: number,
   projectId: number,
-  transport: 'ssh' | 'uart' | 'both' = 'both'
+  transport: 'jtag_pl' | 'jtag_all' | 'jtag' | 'ssh' | 'uart' | 'both' = 'jtag_all'
 ) {
   const startedAt = Date.now();
   const project = db.select().from(projects).where(eq(projects.id, projectId)).get() as
@@ -119,6 +119,7 @@ export async function runMockFlashTarget(
     .get();
   const nodes: SchematicNode[] = graphRow ? JSON.parse(graphRow.nodesJson) : [];
   const projSafe = project.name.replace(/[^a-zA-Z0-9_]/g, '_');
+  const jtagServer = project.jtagServer || 'tcp:127.0.0.1:3121';
 
   const logLines: string[] = [];
   const append = (line: string) => {
@@ -133,25 +134,24 @@ export async function runMockFlashTarget(
   const clkNode = nodes.find((n) => n.type === 'clock_gen');
   const clkInst = clkNode?.instanceName || 'Clock_1';
   const clkMhz = clkNode?.config?.clockFreqMhz || project.clockFreqMhz || 50;
+  const isPlOnly = transport === 'jtag_pl';
 
-  const linkLine =
-    transport === 'uart'
-      ? `[3/4] Connecting to EBAZ4205 via UART (${project.uartPort}, 115200 8N1)... Connected.`
-      : transport === 'ssh'
-      ? `[3/4] Connecting to EBAZ4205 via SSH (root@${project.sshHost})... Connected.`
-      : `[3/4] Connecting to EBAZ4205 via SSH (${project.sshHost}) and UART (${project.uartPort})... Connected.`;
-
-  const steps: Array<[number, string]> = [
-    [160, `[HOST PC] Target: EBAZ4205 (XC7Z010) • Operating System: ${project.osType} v10.4.3`],
-    [220, `[1/4] arm-none-eabi-gcc -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard -O3 -c ${projSafe}.c -o build/${projSafe}.o`],
-    [240, `[2/4] Linking firmware: build/ebaz_freertos.elf (Text: 142 KB, Data: 16 KB, BSS: 64 KB)`],
-    [260, linkLine],
-    [180, `[4/4] Flashing Target EBAZ4205:`],
-    [260, `  -> Writing bitstream ${projSafe}.bit to FPGA Manager (/sys/class/fpga_manager/fpga0/firmware)... Done.`],
-    [240, `  -> Loading ebaz_freertos.elf into RAM / flash memory... Done (158 KB transferred).`],
-    [260, `  -> Starting FreeRTOS Scheduler on ARM Cortex-A9 Core 0... Running.`],
-    [200, `[INFO] [EBAZ4205 FreeRTOS] ${clkInst} PL_XTAL ${clkMhz}MHz Active | DMA Initiated | Task: FFT_Task running.`],
-  ];
+  const steps: Array<[number, string]> = isPlOnly
+    ? [
+        [150, `[MOCK JTAG] Xilinx Vivado Hardware Manager (Target: EBAZ4205 XC7Z010-CLG400)`],
+        [200, `[1/3] connect_hw_server -url ${jtagServer} -> Digilent/Xilinx JTAG Debug Probe (15 MHz TCK)`],
+        [220, `[2/3] open_hw_target -> Detected device: xc7z010_1 (IDCODE: 0x13722093), arm_dap_0`],
+        [260, `[3/3] program_hw_devices xc7z010_1 -> Programming ./build/${projSafe}.bit... Done.`],
+        [140, `[OK] PL Bitstream programmed via JTAG Debug Probe (Simulated Mock Runner).`],
+      ]
+    : [
+        [150, `[MOCK JTAG] Vitis XSCT Debug Probe Deploy (Target: EBAZ4205 • OS: ${project.osType} v10.4.3)`],
+        [200, `[1/4] connect -url ${jtagServer} -> hw_server connected (Digilent/Xilinx JTAG Debug Probe)`],
+        [220, `[2/4] targets -set {APU*} ; rst -system ; fpga -file ./build/${projSafe}.bit -> Done.`],
+        [240, `[3/4] targets -set {ARM*#0} ; source ps7_init.tcl ; ps7_init ; ps7_post_config -> DDR3/MIO ready.`],
+        [260, `[4/4] dow ./build/ebaz_freertos.elf (158 KB) ; con -> FreeRTOS Cortex-A9 Core 0 running.`],
+        [160, `[INFO] [EBAZ4205 JTAG] ${clkInst} PL_XTAL ${clkMhz}MHz Active | Open 'Serial Client' (${project.uartPort} @ 115200) for UART1 logs.`],
+      ];
 
   try {
     for (const [ms, line] of steps) {
@@ -160,7 +160,9 @@ export async function runMockFlashTarget(
     }
 
     const durationMs = Date.now() - startedAt;
-    const artifactPath = `build/${projSafe}.bit, build/ebaz_freertos.elf`;
+    const artifactPath = isPlOnly
+      ? `build/${projSafe}.bit`
+      : `build/${projSafe}.bit, build/ebaz_freertos.elf`;
     db.update(buildRuns)
       .set({
         status: 'success',
@@ -172,14 +174,14 @@ export async function runMockFlashTarget(
       .run();
 
     db.update(projects)
-      .set({ status: 'deployed', updatedAt: new Date().toISOString() })
+      .set({ status: isPlOnly ? 'bitstream_ready' : 'deployed', updatedAt: new Date().toISOString() })
       .where(eq(projects.id, projectId))
       .run();
 
     buildBus.emitComplete(buildId, 'success', artifactPath, durationMs);
   } catch (err) {
     const durationMs = Date.now() - startedAt;
-    append(`[ERROR] Deploy/Flash failed: ${(err as Error).message}`);
+    append(`[ERROR] JTAG Flash failed: ${(err as Error).message}`);
     db.update(buildRuns)
       .set({ status: 'failed', durationMs })
       .where(eq(buildRuns.id, buildId))

@@ -1,4 +1,4 @@
-import { type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Button } from '@fluentui/react-components';
 import {
@@ -11,13 +11,15 @@ import {
   Folder20Regular,
   LayoutColumnTwo16Regular,
   Play16Regular,
+  PlugConnected20Regular,
   Pulse20Regular,
   Settings20Regular,
   Wrench16Regular,
 } from '@fluentui/react-icons';
-import type { ProjectRecord, SchematicNode } from '../shared/types';
+import { api } from '../api/client';
+import type { ProjectRecord, SchematicNode, ToolchainStatusResponse } from '../shared/types';
 
-export type RailSection = 'projects' | 'graph' | 'pins' | 'telemetry' | 'settings';
+export type RailSection = 'projects' | 'graph' | 'pins' | 'serial' | 'telemetry' | 'settings';
 export type ViewMode = 'graph' | 'split' | 'code';
 
 interface StudioShellProps {
@@ -64,6 +66,22 @@ export default function StudioShell({
   children,
 }: StudioShellProps) {
   const navigate = useNavigate();
+  const [toolchainStatus, setToolchainStatus] = useState<ToolchainStatusResponse | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .getToolchainStatus()
+      .then((res) => {
+        if (!cancelled) setToolchainStatus(res);
+      })
+      .catch(() => {
+        // ignore footer probe failure
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Real calculated CMA heap & IRQ rate from active project's nodes
   const totalBufBytes = nodes.reduce((acc, n) => {
@@ -85,7 +103,8 @@ export default function StudioShell({
     { id: 'projects', title: 'Projects Dashboard', icon: <Folder20Regular /> },
     { id: 'graph', title: 'Schematic Graph Editor', icon: <Flow20Regular /> },
     { id: 'pins', title: 'EBAZ4205 Pin Planner', icon: <DeveloperBoard20Regular /> },
-    { id: 'telemetry', title: 'Live Telemetry & Scope', icon: <Pulse20Regular /> },
+    { id: 'serial', title: 'Serial Client (UART1)', icon: <PlugConnected20Regular /> },
+    { id: 'telemetry', title: 'DSP & FFT Preview', icon: <Pulse20Regular /> },
   ];
 
   return (
@@ -265,13 +284,14 @@ export default function StudioShell({
               icon={<Flash16Regular />}
               disabled={isBuildRunning}
               onClick={onFlashTarget}
+              title="Program PL Bitstream (.bit) via Xilinx JTAG Debug Probe (Vivado Hardware Manager / hw_server)"
               style={{
                 backgroundColor: '#1E293B',
                 color: '#FFFFFF',
                 borderColor: '#1E293B',
               }}
             >
-              <span className="whitespace-nowrap">Flash via SSH/UART</span>
+              <span className="whitespace-nowrap">Program PL (JTAG)</span>
             </Button>
           )}
           {onDeployRun && (
@@ -281,12 +301,13 @@ export default function StudioShell({
               icon={<Play16Regular />}
               disabled={isBuildRunning}
               onClick={onDeployRun}
+              title="Deploy PL Bitstream + ps7_init + FreeRTOS ELF via Vitis XSCT JTAG Debug Probe"
               style={{
                 backgroundColor: '#0F172A',
                 borderColor: '#0F172A',
               }}
             >
-              <span className="whitespace-nowrap">Deploy &amp; Run (FreeRTOS)</span>
+              <span className="whitespace-nowrap">Deploy &amp; Run (JTAG)</span>
             </Button>
           )}
         </div>
@@ -360,7 +381,7 @@ export default function StudioShell({
                 |
               </span>
               <span>
-                Link: UART ({activeProject.uartPort}) + SSH ({activeProject.sshHost})
+                JTAG Probe: {activeProject.jtagServer || 'tcp:127.0.0.1:3121'} • Serial: {activeProject.uartPort}
               </span>
             </>
           ) : (
@@ -373,13 +394,34 @@ export default function StudioShell({
               <span aria-hidden="true" className="text-slate-300">
                 |
               </span>
-              <span>Link: UART (/dev/ttyUSB0) + SSH (192.168.1.100)</span>
+              <span>Probe: Xilinx hw_server JTAG • Serial: USB-UART</span>
             </>
           )}
         </div>
 
         <div className="hidden md:block text-slate-500 whitespace-nowrap">
-          Host Toolchain: arm-none-eabi-gcc • FreeRTOS v10.4.3 • 16px Orthogonal Grid
+          {(() => {
+            const modeLabel = activeProject
+              ? activeProject.toolchainMode === 'real'
+                ? 'Mode: Real CLI'
+                : 'Mode: Mock Runner'
+              : 'EBAZ4205 Studio';
+            const viv = toolchainStatus?.tools.vivado;
+            const xsct = toolchainStatus?.tools.xsct;
+            const hwSrv = toolchainStatus?.tools.hwServer;
+            const hostSummary = !toolchainStatus
+              ? 'Probing local Xilinx CLI...'
+              : viv?.available || xsct?.available || hwSrv?.available
+              ? [
+                  viv?.available ? `Vivado ${viv.version || 'OK'}` : null,
+                  xsct?.available ? `XSCT ${xsct.version || 'OK'}` : null,
+                  hwSrv?.available ? 'hw_server' : null,
+                ]
+                  .filter(Boolean)
+                  .join(' + ')
+              : 'No Xilinx CLI on Host';
+            return `${modeLabel} • ${hostSummary} • FreeRTOS v10.4.3 • Cubic Bezier Schematic`;
+          })()}
         </div>
       </footer>
     </div>

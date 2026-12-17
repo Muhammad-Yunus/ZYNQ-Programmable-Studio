@@ -16,33 +16,33 @@ function sanitizeId(name: string): string {
   return name.replace(/[^a-zA-Z0-9_]/g, '_').replace(/^(\d)/, '_$1');
 }
 
-function getBdClkPin(node: SchematicNode): string {
+function getBdClkPins(node: SchematicNode): string[] {
   if (isCustomRtlBlock(node.type)) {
-    return node.type === 'emio_gmii' ? '' : 'aclk';
+    return node.type === 'emio_gmii' ? [] : ['aclk'];
   }
   switch (node.type) {
     case 'clock_gen':
     case 'clock_wiz':
     case 'proc_reset':
-      return '';
+      return [];
     case 'dma_controller':
-      return 'm_axi_s2mm_aclk';
+      return ['s_axi_lite_aclk', 'm_axi_s2mm_aclk'];
     case 'axi_vdma':
-      return 'm_axi_mm2s_aclk';
+      return ['s_axi_lite_aclk', 'm_axi_mm2s_aclk', 'm_axi_s2mm_aclk'];
     case 'fifo_buffer':
-      return 's_axis_aclk';
+      return ['s_axis_aclk'];
     case 'axi_interconnect':
-      return 'aclk';
+      return ['ACLK', 'S00_ACLK', 'M00_ACLK'];
     case 'axi_iic':
     case 'axi_qspi':
     case 'axi_uartlite':
     case 'gpio_pin':
     case 'xadc_wiz':
-      return 's_axi_aclk';
+      return ['s_axi_aclk'];
     case 'ila_probe':
-      return 'clk';
+      return ['clk'];
     default:
-      return 'aclk';
+      return ['aclk'];
   }
 }
 
@@ -85,9 +85,6 @@ function resolveBdEdgePins(
     if (node.type === 'axi_pwm') {
       if (handleId === 'duty_in') return { kind: 'intf', path: `${inst}/S_AXI` };
       if (handleId === 'pwm_out') return { kind: 'net', path: `${inst}/pwm_out` };
-    }
-    if (node.type === 'hwh_core' && handleId === 's_axi') {
-      return { kind: 'intf', path: `${inst}/S_AXI` };
     }
     if (node.type === 'hw_accel' && handleId === 'ap_irq') {
       return { kind: 'net', path: `${inst}/ap_irq` };
@@ -285,7 +282,7 @@ set_property -dict [list CONFIG.C_GPIO_WIDTH {8}] [get_bd_cells ${inst}]`;
     case 'xadc_wiz':
       return `# [PL] Zynq XADC Wizard (${node.label} @ ${cfg.baseAddress || '0x43C2C000'})
 create_bd_cell -type ip -vlnv ${vlnv} ${inst}
-set_property -dict [list CONFIG.ENABLE_TEMP_BUS {true} CONFIG.OT_ALARM {true}] [get_bd_cells ${inst}]`;
+set_property -dict [list CONFIG.CHANNEL_ENABLE_TEMPERATURE {true} CONFIG.OT_ALARM {true}] [get_bd_cells ${inst}]`;
 
     case 'ila_probe':
       return `# [PL] Integrated Logic Analyzer (${node.label})
@@ -342,29 +339,13 @@ export function generateVivadoTcl(
           .join('\n')
       : '#   - (No standalone PS task nodes placed; default FreeRTOS kernel active)';
 
-  // Auto clock & reset distribution to all PL cells
-  const clkResetLines: string[] = [];
-  for (const plNode of plNodes) {
-    if (plNode.type === 'proc_reset') continue;
-    const inst = sanitizeId(plNode.instanceName || plNode.label);
-    const clkPin = getBdClkPin(plNode);
-    const rstPin = getBdResetPin(plNode);
-    if (clkPin) {
-      clkResetLines.push(
-        `connect_bd_net [get_bd_pins processing_system7_0/FCLK_CLK0] [get_bd_pins ${inst}/${clkPin}]`
-      );
-    }
-    if (rstPin) {
-      clkResetLines.push(
-        `connect_bd_net [get_bd_pins rst_ps7_0_${clkMhz}M/peripheral_aresetn] [get_bd_pins ${inst}/${rstPin}]`
-      );
-    }
-  }
-
-  // Dynamic PL-to-PL & PL-to-PS schematic edge wiring
+  // Dynamic PL-to-PL & PL-to-PS schematic edge wiring (evaluated before default FCLK_CLK0 to avoid dual-driver BD errors)
   const dynamicWireLines: string[] = [];
   const emittedWires = new Set<string>();
+  const drivenNetTargets = new Set<string>();
+  const drivenIntfTargets = new Set<string>();
   const irqSources: string[] = [];
+  const hp0Masters: string[] = [];
 
   for (const e of edges) {
     const src = nodeMap.get(e.source);
@@ -379,12 +360,12 @@ export function generateVivadoTcl(
     if (srcDomain === 'pl' && tgtDomain === 'ps') {
       const sPin = resolveBdEdgePins(src, e.sourceHandle, 'source');
       if (e.signalType === 'irq' && sPin?.kind === 'net') {
-        irqSources.push(`[get_bd_pins ${sPin.path}]`);
+        if (!irqSources.includes(`[get_bd_pins ${sPin.path}]`)) {
+          irqSources.push(`[get_bd_pins ${sPin.path}]`);
+        }
       } else if (sPin?.kind === 'intf' && (src.type === 'dma_controller' || src.type === 'axi_vdma')) {
-        const cmd = `connect_bd_intf_net [get_bd_intf_pins ${sPin.path}] [get_bd_intf_pins processing_system7_0/S_AXI_HP0]`;
-        if (!emittedWires.has(cmd)) {
-          emittedWires.add(cmd);
-          dynamicWireLines.push(cmd);
+        if (!hp0Masters.includes(sPin.path)) {
+          hp0Masters.push(sPin.path);
         }
       }
       continue;
@@ -397,18 +378,123 @@ export function generateVivadoTcl(
     if (!sPin || !tPin) continue;
 
     if (sPin.kind === 'intf' && tPin.kind === 'intf') {
+      if (drivenIntfTargets.has(tPin.path)) {
+        dynamicWireLines.push(
+          `# [BD GUARD] Skipped fan-in collision on ${tPin.path} (already driven; extra master ${sPin.path} requires axis_switch)`
+        );
+        continue;
+      }
       const cmd = `connect_bd_intf_net [get_bd_intf_pins ${sPin.path}] [get_bd_intf_pins ${tPin.path}]`;
       if (!emittedWires.has(cmd)) {
         emittedWires.add(cmd);
+        drivenIntfTargets.add(tPin.path);
         dynamicWireLines.push(cmd);
       }
     } else if (sPin.kind === 'net' && tPin.kind === 'net') {
+      if (drivenNetTargets.has(tPin.path)) {
+        dynamicWireLines.push(
+          `# [BD GUARD] Skipped duplicate net driver on ${tPin.path} from ${sPin.path}`
+        );
+        continue;
+      }
       const cmd = `connect_bd_net [get_bd_pins ${sPin.path}] [get_bd_pins ${tPin.path}]`;
       if (!emittedWires.has(cmd)) {
         emittedWires.add(cmd);
+        drivenNetTargets.add(tPin.path);
         dynamicWireLines.push(cmd);
       }
     }
+  }
+
+  const clkResetLines: string[] = [];
+  for (const plNode of plNodes) {
+    if (plNode.type === 'proc_reset') continue;
+    const inst = sanitizeId(plNode.instanceName || plNode.label);
+    const clkPins = getBdClkPins(plNode);
+    const rstPin = getBdResetPin(plNode);
+    for (const clkPin of clkPins) {
+      const fullClkPin = `${inst}/${clkPin}`;
+      if (!drivenNetTargets.has(fullClkPin)) {
+        drivenNetTargets.add(fullClkPin);
+        clkResetLines.push(
+          `connect_bd_net [get_bd_pins processing_system7_0/FCLK_CLK0] [get_bd_pins ${fullClkPin}]`
+        );
+      }
+    }
+    if (rstPin && !drivenNetTargets.has(`${inst}/${rstPin}`)) {
+      drivenNetTargets.add(`${inst}/${rstPin}`);
+      clkResetLines.push(
+        `connect_bd_net [get_bd_pins rst_ps7_0_${clkMhz}M/peripheral_aresetn] [get_bd_pins ${inst}/${rstPin}]`
+      );
+    }
+  }
+
+  // Resolve real AXI-Lite / AXI4-MM Slave cells that actually expose S_AXI / S_AXI_LITE
+  const getAxiSlaveIntf = (node: SchematicNode): string | null => {
+    const inst = sanitizeId(node.instanceName || node.label);
+    switch (node.type) {
+      case 'dma_controller':
+      case 'axi_vdma':
+        return `${inst}/S_AXI_LITE`;
+      case 'axi_iic':
+      case 'axi_qspi':
+      case 'axi_uartlite':
+      case 'gpio_pin':
+      case 'xadc_wiz':
+      case 'axi_pwm':
+        return `${inst}/S_AXI`;
+      default:
+        return null;
+    }
+  };
+
+  const axiSlaveCells = plNodes
+    .map((n) => ({ node: n, intf: getAxiSlaveIntf(n) }))
+    .filter((x): x is { node: SchematicNode; intf: string } => Boolean(x.intf));
+
+  const gp0InterconnectLines: string[] = [];
+  if (axiSlaveCells.length > 0) {
+    gp0InterconnectLines.push(
+      `# Wire PS7 M_AXI_GP0 -> ps7_0_axi_periph -> ${axiSlaveCells.length} PL AXI-Lite Slave(s)`,
+      `connect_bd_net [get_bd_pins processing_system7_0/FCLK_CLK0] [get_bd_pins ps7_0_axi_periph/ACLK]`,
+      `connect_bd_net [get_bd_pins processing_system7_0/FCLK_CLK0] [get_bd_pins ps7_0_axi_periph/S00_ACLK]`,
+      `connect_bd_net [get_bd_pins rst_ps7_0_${clkMhz}M/interconnect_aresetn] [get_bd_pins ps7_0_axi_periph/ARESETN]`,
+      `connect_bd_net [get_bd_pins rst_ps7_0_${clkMhz}M/peripheral_aresetn] [get_bd_pins ps7_0_axi_periph/S00_ARESETN]`,
+      `connect_bd_intf_net [get_bd_intf_pins processing_system7_0/M_AXI_GP0] [get_bd_intf_pins ps7_0_axi_periph/S00_AXI]`
+    );
+    axiSlaveCells.forEach((cell, idx) => {
+      const mIdx = String(idx).padStart(2, '0');
+      gp0InterconnectLines.push(
+        `connect_bd_net [get_bd_pins processing_system7_0/FCLK_CLK0] [get_bd_pins ps7_0_axi_periph/M${mIdx}_ACLK]`,
+        `connect_bd_net [get_bd_pins rst_ps7_0_${clkMhz}M/peripheral_aresetn] [get_bd_pins ps7_0_axi_periph/M${mIdx}_ARESETN]`,
+        `connect_bd_intf_net [get_bd_intf_pins ps7_0_axi_periph/M${mIdx}_AXI] [get_bd_intf_pins ${cell.intf}]`
+      );
+    });
+  }
+
+  // Wire single or multiple HP0 DMA masters safely
+  if (hp0Masters.length === 1) {
+    dynamicWireLines.push(
+      `connect_bd_intf_net [get_bd_intf_pins ${hp0Masters[0]}] [get_bd_intf_pins processing_system7_0/S_AXI_HP0]`
+    );
+  } else if (hp0Masters.length > 1) {
+    dynamicWireLines.push(
+      `create_bd_cell -type ip -vlnv xilinx.com:ip:axi_interconnect:2.1 axi_mem_intercon`,
+      `set_property -dict [list CONFIG.NUM_SI {${hp0Masters.length}} CONFIG.NUM_MI {1}] [get_bd_cells axi_mem_intercon]`,
+      `connect_bd_net [get_bd_pins processing_system7_0/FCLK_CLK0] [get_bd_pins axi_mem_intercon/ACLK]`,
+      `connect_bd_net [get_bd_pins processing_system7_0/FCLK_CLK0] [get_bd_pins axi_mem_intercon/M00_ACLK]`,
+      `connect_bd_net [get_bd_pins rst_ps7_0_${clkMhz}M/interconnect_aresetn] [get_bd_pins axi_mem_intercon/ARESETN]`,
+      `connect_bd_net [get_bd_pins rst_ps7_0_${clkMhz}M/peripheral_aresetn] [get_bd_pins axi_mem_intercon/M00_ARESETN]`,
+      ...hp0Masters.flatMap((mPath, i) => {
+        const sIdx = String(i).padStart(2, '0');
+        return [
+          `connect_bd_net [get_bd_pins processing_system7_0/FCLK_CLK0] [get_bd_pins axi_mem_intercon/S${sIdx}_ACLK]`,
+          `connect_bd_net [get_bd_pins rst_ps7_0_${clkMhz}M/peripheral_aresetn] [get_bd_pins axi_mem_intercon/S${sIdx}_ARESETN]`,
+          `connect_bd_intf_net [get_bd_intf_pins ${mPath}] [get_bd_intf_pins axi_mem_intercon/S${sIdx}_AXI]`,
+        ];
+      }),
+      `connect_bd_intf_net [get_bd_intf_pins axi_mem_intercon/M00_AXI] [get_bd_intf_pins processing_system7_0/S_AXI_HP0]`
+    );
   }
 
   // IRQ aggregation via xlconcat or direct IRQ_F2P
@@ -425,16 +511,59 @@ export function generateVivadoTcl(
     );
   }
 
-  // External BD ports matching ebaz4205.xdc constraints
+  // External BD ports matching ebaz4205.xdc constraints + wiring to RTL / IP pins
   const extPortLines: string[] = [];
   const emittedPorts = new Set<string>();
+  const adcNode = plNodes.find((n) => n.type === 'adc_capture');
+  const adcInst = adcNode ? sanitizeId(adcNode.instanceName || adcNode.label) : '';
+  const pwmNode = plNodes.find((n) => n.type === 'axi_pwm');
+  const pwmInst = pwmNode ? sanitizeId(pwmNode.instanceName || pwmNode.label) : '';
+  const clkInst = clkNode ? sanitizeId(clkNode.instanceName || clkNode.label) : '';
+  let clkInputWired = false;
+
   for (const pin of pins) {
     if (pin.headerGroup === 'SD' || pin.headerGroup === 'EMIO_ETH') continue;
     const portName = sanitizeId(pin.signalName).toLowerCase();
     if (emittedPorts.has(portName)) continue;
     emittedPorts.add(portName);
     const dir = pin.direction === 'in' ? 'I' : pin.direction === 'inout' ? 'IO' : 'O';
-    extPortLines.push(`create_bd_port -dir ${dir} ${portName}`);
+    const isClkPort = pin.ebazPin === 'N18';
+    extPortLines.push(`create_bd_port -dir ${dir}${isClkPort ? ' -type clk' : ''} ${portName}`);
+
+    if (isClkPort && clkInst && !clkInputWired) {
+      clkInputWired = true;
+      extPortLines.push(`connect_bd_net [get_bd_ports ${portName}] [get_bd_pins ${clkInst}/BUFG_I]`);
+    } else if (adcInst && (pin.ebazPin === 'F19' || /_p$/i.test(portName))) {
+      extPortLines.push(`connect_bd_net [get_bd_ports ${portName}] [get_bd_pins ${adcInst}/lvds_in_p]`);
+    } else if (adcInst && (pin.ebazPin === 'F20' || /_n$/i.test(portName))) {
+      extPortLines.push(`connect_bd_net [get_bd_ports ${portName}] [get_bd_pins ${adcInst}/lvds_in_n]`);
+    }
+  }
+
+  if (clkInst && !clkInputWired) {
+    extPortLines.push(
+      `create_bd_port -dir I -type clk pl_clk_n18`,
+      `connect_bd_net [get_bd_ports pl_clk_n18] [get_bd_pins ${clkInst}/BUFG_I]`
+    );
+  }
+
+  if (pwmInst) {
+    extPortLines.push(
+      `create_bd_port -dir O -from 5 -to 0 pwm_out`,
+      `connect_bd_net [get_bd_ports pwm_out] [get_bd_pins ${pwmInst}/pwm_out]`
+    );
+  }
+  for (const pNode of plNodes) {
+    const pInst = sanitizeId(pNode.instanceName || pNode.label);
+    if (pNode.type === 'axi_iic') {
+      extPortLines.push(`make_bd_intf_pins_external [get_bd_intf_pins ${pInst}/IIC]`);
+    } else if (pNode.type === 'axi_qspi') {
+      extPortLines.push(`make_bd_intf_pins_external [get_bd_intf_pins ${pInst}/SPI_0]`);
+    } else if (pNode.type === 'axi_uartlite') {
+      extPortLines.push(`make_bd_intf_pins_external [get_bd_intf_pins ${pInst}/UART]`);
+    } else if (pNode.type === 'gpio_pin') {
+      extPortLines.push(`make_bd_intf_pins_external [get_bd_intf_pins ${pInst}/GPIO]`);
+    }
   }
 
   if (hasEmioGmii) {
@@ -465,11 +594,11 @@ export function generateVivadoTcl(
     );
   }
 
-  const axiBaseNodes = plNodes.filter((n) => Boolean(n.config?.baseAddress));
-  const addressAssignments = axiBaseNodes
-    .map((n) => {
-      const inst = sanitizeId(n.instanceName || n.label);
-      return `catch { set_property offset ${n.config.baseAddress} [get_bd_addr_segs {processing_system7_0/Data/SEG_${inst}_Reg}] }`;
+  const addressAssignments = axiSlaveCells
+    .filter((c) => Boolean(c.node.config?.baseAddress))
+    .map((c) => {
+      const inst = sanitizeId(c.node.instanceName || c.node.label);
+      return `catch { set_property offset ${c.node.config.baseAddress} [get_bd_addr_segs {processing_system7_0/Data/SEG_${inst}_Reg}] }`;
     })
     .join('\n');
 
@@ -500,7 +629,7 @@ set_property -dict [list \\
   CONFIG.PCW_EN_ENET0 {1} \\
   CONFIG.PCW_ENET0_PERIPHERAL_ENABLE {1} \\
   CONFIG.PCW_ENET0_ENET0_IO {EMIO} \\
-  CONFIG.PCW_SD0_PERIPHERAL_ENABLE {${hasSdPs ? 1 : 1}} \\
+  CONFIG.PCW_SD0_PERIPHERAL_ENABLE {1} \\
   CONFIG.PCW_SD0_SD0_IO {MIO 40 .. 45} \\
   CONFIG.PCW_I2C0_PERIPHERAL_ENABLE {${hasRtcI2cPs ? 1 : 0}} \\
   CONFIG.PCW_I2C0_I2C0_IO {MIO 26 .. 27} \\
@@ -509,10 +638,14 @@ set_property -dict [list \\
   CONFIG.PCW_UIPARAM_DDR_PARTNO {MT41K128M16JT-125} \\
 ] [get_bd_cells processing_system7_0]
 
-# 2. AXI Interconnects & Processor System Reset
+# 2. AXI Interconnect & Processor System Reset
 create_bd_cell -type ip -vlnv xilinx.com:ip:proc_sys_reset:5.0 rst_ps7_0_${clkMhz}M
-create_bd_cell -type ip -vlnv xilinx.com:ip:axi_interconnect:2.1 ps7_0_axi_periph
-set_property CONFIG.NUM_MI {${Math.max(2, axiBaseNodes.length)}} [get_bd_cells ps7_0_axi_periph]
+${
+  axiSlaveCells.length > 0
+    ? `create_bd_cell -type ip -vlnv xilinx.com:ip:axi_interconnect:2.1 ps7_0_axi_periph
+set_property -dict [list CONFIG.NUM_SI {1} CONFIG.NUM_MI {${axiSlaveCells.length}}] [get_bd_cells ps7_0_axi_periph]`
+    : `# No AXI-Lite slaves present; ps7_0_axi_periph omitted`
+}
 
 # 3. PL Bitstream IP Blocks & Custom Verilog RTL Modules (${plNodes.length} PL cells)
 ${plIpTcl || '# No custom PL IP cells configured'}
@@ -520,18 +653,19 @@ ${plIpTcl || '# No custom PL IP cells configured'}
 # 4. PS-Only Nodes (Implemented in FreeRTOS Firmware — 0 PL LUTs / Excluded from Bitstream)
 ${psSummaryComments}
 
-# 5. Clock, Reset & Dynamic Schematic Net Wiring (${edges.length} schematic nets)
+# 5. Clock, Reset, AXI GP0/HP0 & Dynamic Schematic Net Wiring (${edges.length} schematic nets)
 connect_bd_net [get_bd_pins processing_system7_0/FCLK_CLK0] [get_bd_pins processing_system7_0/M_AXI_GP0_ACLK]
 ${hasHpDma ? 'connect_bd_net [get_bd_pins processing_system7_0/FCLK_CLK0] [get_bd_pins processing_system7_0/S_AXI_HP0_ACLK]' : '# S_AXI_HP0 idle (no PL DMA engine active)'}
 connect_bd_net [get_bd_pins processing_system7_0/FCLK_CLK0] [get_bd_pins rst_ps7_0_${clkMhz}M/slowest_sync_clk]
 connect_bd_net [get_bd_pins processing_system7_0/FCLK_RESET0_N] [get_bd_pins rst_ps7_0_${clkMhz}M/ext_reset_in]
 ${clkResetLines.join('\n')}
+${gp0InterconnectLines.join('\n')}
 ${dynamicWireLines.join('\n')}
 
 # 6. External Top-Level Ports for ebaz4205.xdc Pin Mapping
 ${extPortLines.join('\n') || '# No external custom ports declared'}
 
-# 7. Memory-Mapped AXI Base Address Assignments (${axiBaseNodes.length} PL peripherals)
+# 7. Memory-Mapped AXI Base Address Assignments (${axiSlaveCells.length} PL peripherals)
 assign_bd_address
 ${addressAssignments || '# All PL IP cores are AXI-Stream / non-MMIO'}
 
@@ -546,11 +680,23 @@ save_bd_design
 
 launch_runs synth_1 -jobs 4
 wait_on_run synth_1
+if {[get_property PROGRESS [get_runs synth_1]] != "100%"} {
+    error "Vivado synth_1 did not complete (status: [get_property STATUS [get_runs synth_1]])."
+}
+
 launch_runs impl_1 -to_step write_bitstream -jobs 4
 wait_on_run impl_1
+if {[get_property PROGRESS [get_runs impl_1]] != "100%"} {
+    error "Vivado impl_1/write_bitstream did not complete (status: [get_property STATUS [get_runs impl_1]])."
+}
+
+set gen_bit "./vivado_proj/$proj_name.runs/impl_1/design_1_wrapper.bit"
+if {![file exists $gen_bit]} {
+    error "Bitstream missing after impl_1: $gen_bit"
+}
 
 file mkdir ./build
-file copy -force ./vivado_proj/$proj_name.runs/impl_1/design_1_wrapper.bit ./build/${projSafe}.bit
+file copy -force $gen_bit ./build/${projSafe}.bit
 write_hw_platform -fixed -include_bit -force -file ./build/${projSafe}.xsa
 puts "ZYNQ Programmable Studio: Bitstream ./build/${projSafe}.bit and XSA exported successfully."
 `;
@@ -570,12 +716,23 @@ export function generateXdc(
     ``,
   ];
 
-  const hasXtal = pins.some((p) => p.ebazPin === 'N18');
-  if (hasXtal) {
+  const hasClockNode = nodes.some((n) => n.type === 'clock_gen');
+  const explicitN18 = pins.find((p) => p.ebazPin === 'N18');
+  if (explicitN18) {
+    const portName = sanitizeId(explicitN18.signalName).toLowerCase();
     const periodNs = (1000 / (project.clockFreqMhz || 50)).toFixed(3);
     lines.push(
       `# Onboard PL 50MHz Oscillator (N18)`,
-      `create_clock -period ${periodNs} -name pl_xtal_clk [get_ports {pl_xtal_50mhz*}]`,
+      `create_clock -period ${periodNs} -name pl_xtal_clk [get_ports {${portName}}]`,
+      ``
+    );
+  } else if (hasClockNode) {
+    const periodNs = (1000 / (project.clockFreqMhz || 50)).toFixed(3);
+    lines.push(
+      `# Onboard PL 50MHz Oscillator (N18 fallback for Clock_1/BUFG_I)`,
+      `set_property PACKAGE_PIN N18 [get_ports {pl_clk_n18}]`,
+      `set_property IOSTANDARD LVCMOS33 [get_ports {pl_clk_n18}]`,
+      `create_clock -period ${periodNs} -name pl_xtal_clk [get_ports {pl_clk_n18}]`,
       ``
     );
   }
@@ -646,7 +803,10 @@ export function generateFreeRtosC(
 
   const dmaBase = dmaNode?.config?.baseAddress || vdmaNode?.config?.baseAddress || '0x40400000';
   const cmaBase = bufNode?.config?.baseAddress || fftNode?.config?.dmaHeap || '0x18000000';
-  const fftSize = Number(fftNode?.config?.fftSize || 1024);
+  const rawFftSize = Number(fftNode?.config?.fftSize || 1024);
+  const fftSize = [256, 512, 1024, 2048, 4096, 8192].reduce((a, b) =>
+    Math.abs(b - rawFftSize) < Math.abs(a - rawFftSize) ? b : a
+  );
   const bufferSize = Number(dmaNode?.config?.bufferSize || bufNode?.config?.bufferSize || 65536);
   const burstLen = Number(dmaNode?.config?.burstLength || 16);
   const firTaps = Number(firNode?.config?.taps || 128);
@@ -660,7 +820,7 @@ export function generateFreeRtosC(
     hasSpiPl ? '#include "xspi.h"' : '',
     hasUartPl ? '#include "xuartlite.h"' : '',
     hasGpioPl ? '#include "xgpio.h"' : '',
-    hasXadc ? '#include "xadcps.h"' : '',
+    hasXadc ? '#include "xsysmon.h"' : '',
     hasEth ? '#include "lwip/tcp.h"' : '',
     hasSd ? '#include "ff.h" // FatFs SDIO0' : '',
   ]
@@ -683,6 +843,38 @@ export function generateFreeRtosC(
     .map((p) => `${p.ebazPin} (${p.signalName}, ${p.ioStandard})`)
     .join(', ');
 
+  const pwmNode = plNodes.find((n) => n.type === 'axi_pwm');
+  const pwmBaseAddr = pwmNode?.config?.baseAddress || '0x43C30000';
+
+  const driverInstances = [
+    dmaNode ? 'XAxiDma xAxiDmaInst;' : '',
+    hasI2cPl ? 'XIic xPlIicInst;' : '',
+    hasSpiPl ? 'XSpi xPlSpiInst;' : '',
+    hasUartPl ? 'XUartLite xPlUartInst;' : '',
+    plNodes.some((n) => n.type === 'gpio_pin') ? 'XGpio xPlGpioInst;' : '',
+    'XScuGic xIntcInst;',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const driverInitCalls = [
+    dmaNode
+      ? `    {\n        XAxiDma_Config *cfg = XAxiDma_LookupConfig(XPAR_AXIDMA_0_DEVICE_ID);\n        if (cfg) { XAxiDma_CfgInitialize(&xAxiDmaInst, cfg); XAxiDma_IntrDisable(&xAxiDmaInst, XAXIDMA_IRQ_ALL_MASK, XAXIDMA_DMA_TO_DEVICE); }\n    }`
+      : '',
+    hasI2cPl ? `    XIic_Initialize(&xPlIicInst, XPAR_AXI_IIC_0_DEVICE_ID);` : '',
+    hasSpiPl ? `    XSpi_Initialize(&xPlSpiInst, XPAR_AXI_QUAD_SPI_0_DEVICE_ID);` : '',
+    hasUartPl ? `    XUartLite_Initialize(&xPlUartInst, XPAR_AXI_UARTLITE_0_DEVICE_ID);` : '',
+    plNodes.some((n) => n.type === 'gpio_pin')
+      ? `    XGpio_Initialize(&xPlGpioInst, XPAR_AXI_GPIO_0_DEVICE_ID);`
+      : '',
+    pwmNode
+      ? `    for (uint32_t ch = 0; ch < 6; ch++) { Xil_Out32(${pwmBaseAddr}U + (ch * 4U), 1500U); }`
+      : '',
+    `    {\n        XScuGic_Config *gicCfg = XScuGic_LookupConfig(XPAR_SCUGIC_SINGLE_DEVICE_ID);\n        if (gicCfg) {\n            XScuGic_CfgInitialize(&xIntcInst, gicCfg, gicCfg->CpuBaseAddress);\n            XScuGic_Connect(&xIntcInst, XPS_FPGA0_INT_ID, (Xil_ExceptionHandler)vPL_IRQ_F2P_Handler, NULL);\n            XScuGic_Enable(&xIntcInst, XPS_FPGA0_INT_ID);\n        }\n    }`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
   return `// ${project.name}.c — Self-Contained FreeRTOS Firmware for EBAZ4205 (Zynq-7010)
 // Active Pins: ${activePinsComment || 'Default MIO/PL_XTAL'}
 // Architecture: ${plNodes.length} PL Bitstream IP/RTL blocks | ${psNodes.length} PS Cortex-A9 Tasks
@@ -696,6 +888,7 @@ ${psTaskComments || ' *   [PS FreeRTOS] Default Cortex-A9 Scheduler'}
 #include "task.h"
 #include "xparameters.h"
 #include "xil_cache.h"
+#include "xil_io.h"
 #include "xil_mmu.h"
 #include "xscugic.h"
 ${extraHeaders ? extraHeaders + '\n' : ''}
@@ -714,6 +907,7 @@ ${plBaseDefines}
 
 TaskHandle_t xMainWorkerHandle = NULL;
 volatile uint32_t ulIrqCount = 0;
+${driverInstances}
 
 /* Self-contained Radix-2 Cooley-Tukey Complex FFT (compiled with Cortex-A9 NEON FPU) */
 static void vRadix2ComplexFftMag(const int16_t *iq_src, float *mag_out, uint32_t n) {
@@ -772,26 +966,20 @@ void vZynqFlow_WorkerTask(void *pvParameters) {
     (void)pvParameters;
 
     while (1) {
+        ${dmaNode ? 'XAxiDma_SimpleTransfer(&xAxiDmaInst, (UINTPTR)CMA_MEM_BASE, DMA_BUF_BYTES, XAXIDMA_DEVICE_TO_DMA);' : ''}
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(50));
         Xil_DCacheInvalidateRange(CMA_MEM_BASE, DMA_BUF_BYTES);
         ${
           fftNode
             ? `vRadix2ComplexFftMag((const int16_t *)CMA_MEM_BASE, work_buf, FFT_SIZE);`
-            : `/* PS processing loop over ${psNodes.length} software module(s) */
-        memcpy(work_buf, (const void *)CMA_MEM_BASE, sizeof(work_buf));`
+            : `memcpy(work_buf, (const void *)CMA_MEM_BASE, (DMA_BUF_BYTES < sizeof(work_buf)) ? DMA_BUF_BYTES : sizeof(work_buf));`
         }
-        ${hasSd ? '/* Flush active capture frame to MicroSD FatFs (MIO40..45) */' : ''}
-        ${hasEth ? '/* Dispatch frame telemetry via lwIP EMIO GMII Ethernet */' : ''}
     }
 }
 
 void vSetupHardware(void) {
-    // Clock: ${clkMhz} MHz | PL Cells: ${plNodes.map((n) => n.instanceName).join(', ') || 'None'}
     Xil_SetTlbAttributes(CMA_MEM_BASE, 0x14de2); // Non-cacheable Shareable DDR3 CMA pool
-    ${hasI2cPl ? '// Init PL AXI IIC Master @ 400kHz' : ''}
-    ${hasSpiPl ? '// Init PL AXI Quad-SPI Master @ 25MHz' : ''}
-    ${hasUartPl ? '// Init PL AXI UARTLite @ 921600bps' : ''}
-    ${vdmaNode ? '// Configure AXI VDMA triple framebuffer pointers' : ''}
+${driverInitCalls}
 }
 
 int main(void) {
@@ -803,36 +991,57 @@ int main(void) {
 `;
 }
 
-export function generateVitisTcl(project: ProjectRecord): string {
+export function generateVitisTcl(
+  project: ProjectRecord,
+  nodes: SchematicNode[] = []
+): string {
   const projSafe = sanitizeId(project.name);
+  const plNodes = nodes.filter((n) => getNodeDomain(n) === 'pl');
+  const psNodes = nodes.filter((n) => getNodeDomain(n) === 'ps');
+  const hasEth = plNodes.some((n) => n.type === 'emio_gmii') || psNodes.some((n) => n.type === 'ps_lwip');
+  const hasSd = psNodes.some((n) => n.type === 'ps_sd_fatfs');
+
   return `# ==============================================================================
 # ZYNQ Programmable Studio — Vitis / XSCT FreeRTOS + BOOT.BIN Build Script
 # Project: ${project.name} | Board: EBAZ4205 (ps7_cortexa9_0)
 # ==============================================================================
 
 set proj_name "${projSafe}"
+if {[file exists ./vitis_ws]} {
+    if {[catch {file delete -force ./vitis_ws} del_err]} {
+        error "Cannot clean ./vitis_ws (close any Vitis/XSCT handle locking files on Windows): $del_err"
+    }
+}
 file mkdir ./vitis_ws
 file mkdir ./build
 
-setws ./vitis_ws
-platform create -name "ebaz4205_hw" -hw "./build/${projSafe}.xsa" -proc ps7_cortexa9_0 -os freertos10_xilinx -out ./vitis_ws
+set xsa_abs [file normalize "./build/${projSafe}.xsa"]
+set ws_abs  [file normalize "./vitis_ws"]
+set src_abs [file normalize "./src"]
+
+setws $ws_abs
+platform create -name "ebaz4205_hw" -hw $xsa_abs -proc ps7_cortexa9_0 -os freertos10_xilinx -out $ws_abs
 platform active "ebaz4205_hw"
 
 domain active "freertos10_xilinx_domain"
-bsp setlib -name lwip211
-bsp setlib -name xilffs
+${hasEth ? 'if {[catch {bsp setlib -name lwip220}]} { catch {bsp setlib -name lwip211} }' : '# lwIP omitted (no Ethernet node in schematic)'}
+${hasSd ? 'catch { bsp setlib -name xilffs }' : '# xilffs omitted (no SD FatFs node in schematic)'}
 bsp config stdin "ps7_uart_1"
 bsp config stdout "ps7_uart_1"
 platform generate
 
 app create -name "${projSafe}_app" -platform "ebaz4205_hw" -domain "freertos10_xilinx_domain" -template {Empty Application(C)}
-importsources -name "${projSafe}_app" -path "./src/${projSafe}.c"
+importsources -name "${projSafe}_app" -path $src_abs
 app config -name "${projSafe}_app" -set compiler-optimization {Optimize most (-O3)}
 app config -name "${projSafe}_app" -set libraries m
 app config -name "${projSafe}_app" build-config release
 app build -name "${projSafe}_app"
 
-file copy -force "./vitis_ws/${projSafe}_app/Release/${projSafe}_app.elf" "./build/ebaz_freertos.elf"
+set built_elf "./vitis_ws/${projSafe}_app/Release/${projSafe}_app.elf"
+if {![file exists $built_elf]} {
+    error "Vitis app build completed without generating expected ELF: $built_elf"
+}
+file copy -force $built_elf "./build/ebaz_freertos.elf"
 catch { file copy -force "./vitis_ws/ebaz4205_hw/export/ebaz4205_hw/sw/ebaz4205_hw/boot/fsbl.elf" "./build/fsbl.elf" }
 
 # Generate bootgen BIF for microSD / NAND BOOT.BIN
@@ -849,32 +1058,178 @@ puts "ZYNQ Programmable Studio: ELF built at ./build/ebaz_freertos.elf"
 `;
 }
 
+function parseJtagTarget(jtagServer?: string): {
+  xsctUrl: string;
+  hwHostPort: string;
+  isAuto: boolean;
+  isLoopback: boolean;
+} {
+  const raw = (jtagServer || 'tcp:127.0.0.1:3121').trim();
+  if (!raw || /^(auto|local)$/i.test(raw)) {
+    return {
+      xsctUrl: 'auto',
+      hwHostPort: 'auto',
+      isAuto: true,
+      isLoopback: true,
+    };
+  }
+  const stripped = raw.replace(/^tcp:\/\//i, '').replace(/^tcp:/i, '');
+  const withPort = stripped.includes(':') ? stripped : `${stripped}:3121`;
+  const host = withPort.split(':')[0]?.toLowerCase() || '127.0.0.1';
+  const isLoopback = host === '127.0.0.1' || host === 'localhost' || host === '::1';
+  return {
+    xsctUrl: `tcp:${withPort}`,
+    hwHostPort: withPort,
+    isAuto: false,
+    isLoopback,
+  };
+}
+
 export function generateFlashJtagTcl(project: ProjectRecord): string {
   const projSafe = sanitizeId(project.name);
+  const target = parseJtagTarget(project.jtagServer);
   return `# ==============================================================================
-# ZYNQ Programmable Studio — XSCT JTAG Hardware Deployment Script (EBAZ4205 FreeRTOS)
+# ZYNQ Programmable Studio — Vitis XSCT JTAG Hardware Deployment Script
+# Board: EBAZ4205 (xc7z010clg400-1) | OS: FreeRTOS
+# Debug Probe: Xilinx hw_server (${target.xsctUrl})
 # Usage: xsct flash_jtag.tcl
 # ==============================================================================
 
-connect
-targets -set -filter {name =~ "APU*"}
-rst -system
-after 300
+set jtag_url "${target.xsctUrl}"
+set is_loopback ${target.isLoopback ? 1 : 0}
 
-# 1. Program PL Bitstream (${projSafe}.bit)
+if {$jtag_url eq "auto"} {
+    connect
+} elseif {[catch {connect -url $jtag_url} conn_err]} {
+    if {$is_loopback} {
+        puts "Note: $jtag_url not yet listening ($conn_err); auto-launching local hw_server..."
+        connect
+    } else {
+        error "Failed to connect to remote Xilinx hw_server at $jtag_url: $conn_err"
+    }
+}
+
+puts "Detected JTAG Debug Targets:"
+puts [targets]
+
+# 1. Reset Zynq APU and Program PL Bitstream (${projSafe}.bit)
+targets -set -nocase -filter {name =~ "*APU*"}
+rst -system
+after 500
+
+puts "Programming PL Bitstream: ./build/${projSafe}.bit"
 fpga -file ./build/${projSafe}.bit
 
-# 2. Initialize Zynq-7010 PS DDR3, MIO & Clocks
-targets -set -filter {name =~ "ARM*#0"}
-rst -processor
-source ./vitis_ws/ebaz4205_hw/export/ebaz4205_hw/hw/ps7_init.tcl
-ps7_init
-ps7_post_config
+# 2. Initialize Zynq-7010 PS DDR3, Clocks, MIO & PS-PL Level Shifters
+set ps7_candidates [list \\
+    "./vitis_ws/ebaz4205_hw/export/ebaz4205_hw/hw/ps7_init.tcl" \\
+    "./vitis_ws/ebaz4205_hw/hw/ps7_init.tcl" \\
+    "./build/ps7_init.tcl" \\
+]
+set ps7_tcl ""
+foreach cand $ps7_candidates {
+    if {[file exists $cand]} {
+        set ps7_tcl $cand
+        break
+    }
+}
+if {$ps7_tcl eq ""} {
+    set extra_ps7 [glob -nocomplain "./vitis_ws/*/hw/ps7_init.tcl" "./vitis_ws/*/export/*/hw/ps7_init.tcl"]
+    if {[llength $extra_ps7] > 0} {
+        set ps7_tcl [lindex $extra_ps7 0]
+    }
+}
+if {$ps7_tcl ne ""} {
+    targets -set -nocase -filter {name =~ "*APU*"}
+    source $ps7_tcl
+    ps7_init
+    ps7_post_config
+} elseif {[file exists "./build/${projSafe}.xsa"]} {
+    puts "ps7_init.tcl not cached in workspace; initializing via ./build/${projSafe}.xsa..."
+    targets -set -nocase -filter {name =~ "*APU*"}
+    loadhw -hw ./build/${projSafe}.xsa -mem-ranges [list {0x40000000 0xbfffffff}]
+    ps7_init
+    ps7_post_config
+} else {
+    disconnect
+    error "Neither ps7_init.tcl nor ./build/${projSafe}.xsa was found. Run 'Build (C/C++ SDK)' or Vivado build first."
+}
 
-# 3. Load & Run FreeRTOS Firmware on Cortex-A9 Core 0
+# 3. Reset Cortex-A9 Core 0, Download FreeRTOS ELF & Start Execution
+targets -set -nocase -filter {name =~ "*ARM*#0"}
+rst -processor
+puts "Downloading FreeRTOS Firmware: ./build/ebaz_freertos.elf"
 dow ./build/ebaz_freertos.elf
 con
-puts "ZYNQ Programmable Studio: EBAZ4205 PL programmed and FreeRTOS running via JTAG."
+after 200
+disconnect
+puts "ZYNQ Programmable Studio: EBAZ4205 PL programmed and FreeRTOS running via Xilinx JTAG Probe."
+`;
+}
+
+export function generateProgramPlJtagTcl(project: ProjectRecord): string {
+  const projSafe = sanitizeId(project.name);
+  const target = parseJtagTarget(project.jtagServer);
+  return `# ==============================================================================
+# ZYNQ Programmable Studio — Vivado Hardware Manager JTAG Bitstream Script
+# Board: EBAZ4205 (xc7z010clg400-1) | Debug Probe: hw_server (${target.hwHostPort})
+# Usage: vivado -mode batch -nojournal -nolog -source program_pl_jtag.tcl
+# ==============================================================================
+
+open_hw_manager
+${
+  target.isAuto
+    ? `connect_hw_server -allow_non_jtag`
+    : target.isLoopback
+    ? `if {[catch {connect_hw_server -url ${target.hwHostPort} -allow_non_jtag} hw_err]} {
+    puts "Note: ${target.hwHostPort} not yet listening ($hw_err); starting local hw_server..."
+    connect_hw_server -allow_non_jtag
+}`
+    : `connect_hw_server -url ${target.hwHostPort} -allow_non_jtag`
+}
+
+set err_msg ""
+if {[catch {
+    set hw_targets [get_hw_targets]
+    if {[llength $hw_targets] == 0} {
+        error "No Xilinx JTAG Debug Probe hardware targets detected on ${target.hwHostPort}."
+    }
+    open_hw_target [lindex $hw_targets 0]
+
+    set fpga_dev [lindex [get_hw_devices xc7z010*] 0]
+    if {$fpga_dev eq ""} {
+        set fpga_dev [lindex [get_hw_devices xc7z*] 0]
+    }
+    if {$fpga_dev eq ""} {
+        foreach dev [get_hw_devices] {
+            if {![string match -nocase "*arm_dap*" $dev]} {
+                set fpga_dev $dev
+                break
+            }
+        }
+    }
+    if {$fpga_dev eq ""} {
+        error "No Zynq PL FPGA device (xc7z010) found on JTAG chain (only DAP or empty chain)."
+    }
+
+    current_hw_device $fpga_dev
+    refresh_hw_device -update_hw_probes false $fpga_dev
+    set_property PROBES.FILE {} $fpga_dev
+    set_property FULL_PROBES.FILE {} $fpga_dev
+    set_property PROGRAM.FILE {./build/${projSafe}.bit} $fpga_dev
+    program_hw_devices $fpga_dev
+    refresh_hw_device $fpga_dev
+} err_msg]} {
+    catch {close_hw_target}
+    catch {disconnect_hw_server}
+    catch {close_hw_manager}
+    error $err_msg
+}
+
+catch {close_hw_target}
+catch {disconnect_hw_server}
+catch {close_hw_manager}
+puts "ZYNQ Programmable Studio: PL Bitstream ./build/${projSafe}.bit programmed via Vivado JTAG."
 `;
 }
 
@@ -906,13 +1261,11 @@ build/${projSafe}.o: src/${projSafe}.c
 bootbin: build/boot.bif
 \tbootgen -arch zynq -image build/boot.bif -o build/BOOT.BIN -w
 
+program-pl-jtag:
+\tvivado -mode batch -nojournal -nolog -source program_pl_jtag.tcl
+
 flash-jtag:
 \txsct flash_jtag.tcl
-
-flash-ssh: \$(TARGET)
-\tscp build/${projSafe}.bit root@${project.sshHost}:/lib/firmware/
-\tscp \$(TARGET) root@${project.sshHost}:/tmp/ebaz_freertos.elf
-\tssh root@${project.sshHost} "echo ${projSafe}.bit > /sys/class/fpga_manager/fpga0/firmware"
 `;
 }
 
@@ -928,8 +1281,9 @@ export function generateAllCode(
     cCode: generateFreeRtosC(project, nodes, pins),
     vivadoTcl: generateVivadoTcl(project, nodes, edges, pins),
     xdc: generateXdc(pins, project, nodes),
-    vitisTcl: generateVitisTcl(project),
+    vitisTcl: generateVitisTcl(project, nodes),
     flashJtagTcl: generateFlashJtagTcl(project),
+    programPlJtagTcl: generateProgramPlJtagTcl(project),
     makefile: generateMakefile(project),
     verilogFiles: generateProjectVerilogFiles(nodes),
   };
