@@ -117,10 +117,38 @@ export async function seedDatabaseIfEmpty() {
       let normalized = nodes.map((n) => {
         const lib = getBlockLibraryItem(n.type);
         const domain = getNodeDomain(n);
-        const vlnv = n.vlnv || lib?.vlnv;
-        if (n.domain !== domain || n.vlnv !== vlnv) {
+        const vlnv =
+          (n.type === 'vga_sync' || n.type === 'csc_rgb_yuv') && lib?.vlnv
+            ? lib.vlnv
+            : n.vlnv || lib?.vlnv;
+        const nextConfig = { ...(n.config || {}) };
+        let nodeChanged = n.domain !== domain || n.vlnv !== vlnv;
+
+        if ((n.type === 'vga_sync' || n.type === 'csc_rgb_yuv') && !nextConfig.baseAddress && lib?.defaultConfig?.baseAddress) {
+          nextConfig.baseAddress = lib.defaultConfig.baseAddress;
+          nodeChanged = true;
+        }
+        if (nextConfig.baseAddress === '0x18000000') {
+          nextConfig.baseAddress = '0x08000000';
+          nodeChanged = true;
+        }
+        if (typeof nextConfig.dmaHeap === 'string' && nextConfig.dmaHeap.includes('0x18000000')) {
+          nextConfig.dmaHeap = nextConfig.dmaHeap.replace(/0x18000000/g, '0x08000000');
+          nodeChanged = true;
+        }
+        if (n.type === 'adc_capture' && nextConfig.ioStandard === 'LVDS_25') {
+          nextConfig.ioStandard = 'LVCMOS33';
+          nodeChanged = true;
+        }
+        const nextSubtitle =
+          typeof n.subtitle === 'string' && n.subtitle.includes('0x18000000')
+            ? n.subtitle.replace(/0x18000000/g, '0x08000000')
+            : n.subtitle;
+        if (nextSubtitle !== n.subtitle) nodeChanged = true;
+
+        if (nodeChanged) {
           changed = true;
-          return { ...n, domain, vlnv };
+          return { ...n, domain, vlnv, subtitle: nextSubtitle, config: nextConfig };
         }
         return n;
       });
@@ -145,6 +173,13 @@ export async function seedDatabaseIfEmpty() {
       }
     } catch {
       // ignore invalid JSON
+    }
+  }
+
+  const allPins = db.select().from(pinMappings).all();
+  for (const pm of allPins) {
+    if (pm.ioStandard === 'LVDS_25') {
+      db.update(pinMappings).set({ ioStandard: 'LVCMOS33' }).where(eq(pinMappings.id, pm.id)).run();
     }
   }
 

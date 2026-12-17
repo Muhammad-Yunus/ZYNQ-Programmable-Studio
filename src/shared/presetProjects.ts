@@ -108,8 +108,8 @@ export const PRESET_PROJECTS: PresetProjectSpec[] = [
     ],
     pins: [
       { nodeId: 'pl_xtal_50mhz', signalName: 'PL_XTAL_50MHz (Clock)', ebazPin: 'N18', headerGroup: 'PL_XTAL', ioStandard: 'LVCMOS33', direction: 'in' },
-      { nodeId: 'adc_capture_ip', signalName: 'DATA1_LVDS_P (ADC In)', ebazPin: 'F19', headerGroup: 'DATA1', ioStandard: 'LVDS_25', direction: 'in' },
-      { nodeId: 'adc_capture_ip', signalName: 'DATA1_LVDS_N (ADC In)', ebazPin: 'F20', headerGroup: 'DATA1', ioStandard: 'LVDS_25', direction: 'in' },
+      { nodeId: 'adc_capture_ip', signalName: 'DATA1_LVDS_P (ADC In)', ebazPin: 'F19', headerGroup: 'DATA1', ioStandard: 'LVCMOS33', direction: 'in' },
+      { nodeId: 'adc_capture_ip', signalName: 'DATA1_LVDS_N (ADC In)', ebazPin: 'F20', headerGroup: 'DATA1', ioStandard: 'LVCMOS33', direction: 'in' },
       { nodeId: 'telemetry_sink', signalName: 'LED_Green (Status)', ebazPin: 'W13', headerGroup: 'LED', ioStandard: 'LVCMOS33', direction: 'out' },
     ],
   },
@@ -217,8 +217,8 @@ export const PRESET_PROJECTS: PresetProjectSpec[] = [
     ],
     pins: [
       { nodeId: 's4_clk', signalName: 'PL_XTAL_50MHz', ebazPin: 'N18', headerGroup: 'PL_XTAL', ioStandard: 'LVCMOS33', direction: 'in' },
-      { nodeId: 's4_adc', signalName: 'RF_ADC_P', ebazPin: 'F19', headerGroup: 'DATA1', ioStandard: 'LVDS_25', direction: 'in' },
-      { nodeId: 's4_adc', signalName: 'RF_ADC_N', ebazPin: 'F20', headerGroup: 'DATA1', ioStandard: 'LVDS_25', direction: 'in' },
+      { nodeId: 's4_adc', signalName: 'RF_ADC_P', ebazPin: 'F19', headerGroup: 'DATA1', ioStandard: 'LVCMOS33', direction: 'in' },
+      { nodeId: 's4_adc', signalName: 'RF_ADC_N', ebazPin: 'F20', headerGroup: 'DATA1', ioStandard: 'LVCMOS33', direction: 'in' },
     ],
   },
 
@@ -455,7 +455,7 @@ export const PRESET_PROJECTS: PresetProjectSpec[] = [
     ],
     pins: [
       { nodeId: 'p11_clk', signalName: 'PL_XTAL_50MHz', ebazPin: 'N18', headerGroup: 'PL_XTAL', ioStandard: 'LVCMOS33', direction: 'in' },
-      { nodeId: 'p11_adc', signalName: 'ADC_LVDS_P', ebazPin: 'F19', headerGroup: 'DATA1', ioStandard: 'LVDS_25', direction: 'in' },
+      { nodeId: 'p11_adc', signalName: 'ADC_LVDS_P', ebazPin: 'F19', headerGroup: 'DATA1', ioStandard: 'LVCMOS33', direction: 'in' },
     ],
   },
 
@@ -588,8 +588,8 @@ export const PRESET_PROJECTS: PresetProjectSpec[] = [
       edge('e15_6', 'h15_fifo', 'm_axis', 'h15_fft', 'in_data', 'axi_mm'),
     ],
     pins: [
-      { nodeId: 'h15_adc', signalName: 'HYDRO_ADC_P', ebazPin: 'F19', headerGroup: 'DATA1', ioStandard: 'LVDS_25', direction: 'in' },
-      { nodeId: 'h15_adc', signalName: 'HYDRO_ADC_N', ebazPin: 'F20', headerGroup: 'DATA1', ioStandard: 'LVDS_25', direction: 'in' },
+      { nodeId: 'h15_adc', signalName: 'HYDRO_ADC_P', ebazPin: 'F19', headerGroup: 'DATA1', ioStandard: 'LVCMOS33', direction: 'in' },
+      { nodeId: 'h15_adc', signalName: 'HYDRO_ADC_N', ebazPin: 'F20', headerGroup: 'DATA1', ioStandard: 'LVCMOS33', direction: 'in' },
     ],
   },
 

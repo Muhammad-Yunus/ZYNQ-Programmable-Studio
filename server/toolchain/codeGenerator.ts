@@ -18,6 +18,49 @@ function sanitizeId(name: string): string {
   return name.replace(/[^a-zA-Z0-9_]/g, '_').replace(/^(\d)/, '_$1');
 }
 
+function clampPow2(value: unknown, min: number, max: number, fallback: number): number {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return fallback;
+  const clamped = Math.min(max, Math.max(min, num));
+  let p = 1;
+  while (p * 2 <= clamped) p *= 2;
+  return p >= min ? p : fallback;
+}
+
+function extractSafeCmaHex(raw: unknown, fallback = '0x08000000'): string {
+  if (typeof raw === 'string') {
+    const m = raw.match(/0x[0-9a-fA-F]+/);
+    if (m) {
+      const val = parseInt(m[0], 16);
+      if (Number.isFinite(val) && val >= 0x00100000 && val <= 0x0f800000) {
+        return m[0];
+      }
+    }
+  }
+  return fallback;
+}
+
+// Verified EBAZ4205 (xc7z010clg400-1) Bank 34/35 3.3V spare PL pins (DATA1, DATA2, DATA3, LEDs)
+// Excludes N18 (50MHz XTAL) and all ENET0 EMIO PHY pins (U14,U15,W15,W16,W18,W19,Y14,Y16..Y19,V16..V18)
+const EBAZ_SPARE_PL_PINS = [
+  // DATA1 (J3)
+  'A20', 'H16', 'B19', 'B20', 'C20', 'H17', 'D20', 'D18', 'H18', 'D19',
+  'F20', 'E19', 'F19', 'K17', 'G20', 'J18', 'G19', 'H20', 'J19', 'K18',
+  // DATA2 (J5)
+  'K19', 'L16', 'L19', 'M18', 'M19', 'M20', 'N17', 'P18',
+  // DATA3 (J6)
+  'V20', 'U20', 'P19', 'R19', 'T20', 'U19', 'P20', 'T19',
+  // Onboard LEDs
+  'W13', 'W14',
+  // Extra Bank 35 xc7z010clg400 spare pads if a large multi-bus design exceeds 38 external IOs
+  'E17', 'E18', 'F16', 'F17', 'G17', 'G18', 'J20', 'L17', 'L20', 'M17',
+];
+
+const EMIO_ETH_RESERVED_PINS = new Set([
+  'U14', 'U15', 'W16', 'W19', 'Y16', 'V16', 'V17', 'Y17',
+  'W18', 'Y18', 'V18', 'Y19', 'W15', 'Y14', 'N18',
+]);
+
 function getBdClkPins(node: SchematicNode): string[] {
   if (isCustomRtlBlock(node.type)) {
     return node.type === 'emio_gmii' ? [] : ['aclk'];
@@ -26,21 +69,32 @@ function getBdClkPins(node: SchematicNode): string[] {
     case 'clock_gen':
     case 'clock_wiz':
     case 'proc_reset':
+    case 'axi_interconnect':
       return [];
     case 'dma_controller':
       return ['s_axi_lite_aclk', 'm_axi_s2mm_aclk'];
     case 'axi_vdma':
-      return ['s_axi_lite_aclk', 'm_axi_mm2s_aclk', 'm_axi_s2mm_aclk'];
+      return [
+        's_axi_lite_aclk',
+        'm_axi_mm2s_aclk',
+        'm_axi_s2mm_aclk',
+        'm_axis_mm2s_aclk',
+        's_axis_s2mm_aclk',
+      ];
     case 'fifo_buffer':
       return ['s_axis_aclk'];
-    case 'axi_interconnect':
-      return ['ACLK', 'S00_ACLK', 'M00_ACLK'];
     case 'axi_iic':
-    case 'axi_qspi':
     case 'axi_uartlite':
     case 'gpio_pin':
-    case 'xadc_wiz':
       return ['s_axi_aclk'];
+    case 'axi_qspi':
+      return ['s_axi_aclk', 'ext_spi_clk'];
+    case 'xadc_wiz':
+      return ['s_axi_aclk', 'm_axis_aclk'];
+    case 'i2s_rx':
+      return ['s_axi_ctrl_aclk', 'm_axis_aud_aclk', 'aud_mclk'];
+    case 'i2s_tx':
+      return ['s_axi_ctrl_aclk', 's_axis_aud_aclk', 'aud_mclk'];
     case 'ila_probe':
       return ['clk'];
     default:
@@ -48,38 +102,42 @@ function getBdClkPins(node: SchematicNode): string[] {
   }
 }
 
-function getBdResetPin(node: SchematicNode): string {
+function getBdResetPins(node: SchematicNode): string[] {
   if (isCustomRtlBlock(node.type)) {
-    return node.type === 'emio_gmii' ? '' : 'aresetn';
+    return node.type === 'emio_gmii' ? [] : ['aresetn'];
   }
   switch (node.type) {
     case 'clock_gen':
     case 'clock_wiz':
     case 'proc_reset':
     case 'ila_probe':
-      return '';
+    case 'axi_interconnect':
+      return [];
     case 'dma_controller':
     case 'axi_vdma':
-      return 'axi_resetn';
+      return ['axi_resetn'];
     case 'fifo_buffer':
-      return 's_axis_aresetn';
-    case 'axi_interconnect':
-      return 'aresetn';
+      return ['s_axis_aresetn'];
     case 'axi_iic':
     case 'axi_qspi':
     case 'axi_uartlite':
     case 'gpio_pin':
     case 'xadc_wiz':
-      return 's_axi_aresetn';
+      return ['s_axi_aresetn'];
+    case 'i2s_rx':
+      return ['s_axi_ctrl_aresetn', 'm_axis_aud_aresetn'];
+    case 'i2s_tx':
+      return ['s_axi_ctrl_aresetn', 's_axis_aud_aresetn'];
     default:
-      return 'aresetn';
+      return ['aresetn'];
   }
 }
 
 function resolveBdEdgePins(
   node: SchematicNode,
   handleId: string,
-  role: 'source' | 'target'
+  role: 'source' | 'target',
+  ilaUseAxi = true
 ): { kind: 'intf' | 'net'; path: string } | null {
   const inst = sanitizeId(node.instanceName || node.label);
 
@@ -136,13 +194,14 @@ function resolveBdEdgePins(
         ? { kind: 'intf', path: `${inst}/M_AXIS_DATA` }
         : { kind: 'intf', path: `${inst}/S_AXIS_DATA` };
     case 'cic_decimator':
+    case 'viterbi_fec':
       return role === 'source'
         ? { kind: 'intf', path: `${inst}/M_AXIS_DATA` }
         : { kind: 'intf', path: `${inst}/S_AXIS_DATA` };
     case 'cordic_ip':
       return role === 'source'
         ? { kind: 'intf', path: `${inst}/M_AXIS_DOUT` }
-        : { kind: 'intf', path: `${inst}/S_AXIS_PHASE` };
+        : { kind: 'intf', path: `${inst}/S_AXIS_CARTESIAN` };
     case 'signal_source':
       if (handleId === 'clk') return { kind: 'net', path: `${inst}/aclk` };
       return { kind: 'intf', path: `${inst}/M_AXIS_DATA` };
@@ -150,13 +209,17 @@ function resolveBdEdgePins(
       if (handleId === 's_axis_a') return { kind: 'intf', path: `${inst}/S_AXIS_A` };
       if (handleId === 's_axis_b') return { kind: 'intf', path: `${inst}/S_AXIS_B` };
       return { kind: 'intf', path: `${inst}/M_AXIS_DOUT` };
-    case 'axi_interconnect':
-      return role === 'source'
-        ? { kind: 'intf', path: `${inst}/M00_AXI` }
-        : { kind: 'intf', path: `${inst}/S00_AXI` };
+    case 'i2s_rx':
+      if (handleId === 'clk') return { kind: 'net', path: `${inst}/aud_mclk` };
+      return { kind: 'intf', path: `${inst}/M_AXIS_AUD` };
+    case 'i2s_tx':
+      if (handleId === 's_axis') return { kind: 'intf', path: `${inst}/S_AXIS_AUD` };
+      return null;
     case 'ila_probe':
       if (handleId === 'clk') return { kind: 'net', path: `${inst}/clk` };
-      return { kind: 'net', path: `${inst}/probe0` };
+      return ilaUseAxi
+        ? { kind: 'intf', path: `${inst}/SLOT_0_AXIS` }
+        : { kind: 'net', path: `${inst}/probe0` };
     case 'xadc_wiz':
       if (handleId === 'alarm') return { kind: 'net', path: `${inst}/ip2intc_irpt` };
       return { kind: 'intf', path: `${inst}/M_AXIS` };
@@ -175,7 +238,493 @@ function resolveBdEdgePins(
   }
 }
 
-function renderPlCellTcl(node: SchematicNode, clkFreqMhz: number): string {
+interface ExternalPortPlan {
+  tclLines: string[];
+  xdcLines: string[];
+  wiredClkNets: Set<string>;
+}
+
+function buildExternalPortAndXdcPlan(
+  project: ProjectRecord,
+  nodes: SchematicNode[],
+  pins: PinMapping[],
+  ps7FclkMhz: number
+): ExternalPortPlan {
+  const plNodes = nodes.filter((n) => getNodeDomain(n) === 'pl');
+  const tclLines: string[] = [];
+  const xdcLines: string[] = [
+    `# ==============================================================================`,
+    `# ZYNQ Programmable Studio — EBAZ4205 (XC7Z010-CLG400) Physical Pin Constraints`,
+    `# Project: ${project.name} | PS7 FCLK0: ${ps7FclkMhz} MHz`,
+    `# ==============================================================================`,
+    ``,
+  ];
+
+  const usedPhysicalPins = new Set<string>(['N18']);
+  const hasEmioGmii = plNodes.some((n) => n.type === 'emio_gmii');
+  if (hasEmioGmii) {
+    EMIO_ETH_RESERVED_PINS.forEach((p) => usedPhysicalPins.add(p));
+  }
+
+  // Reserve pins explicitly assigned by user for real PL cells first
+  const plNodeIds = new Set(plNodes.map((n) => n.id));
+  for (const pm of pins) {
+    if (pm.headerGroup === 'SD' || pm.headerGroup === 'EMIO_ETH') continue;
+    const pinUpper = pm.ebazPin.toUpperCase();
+    if (/^MIO/i.test(pinUpper)) continue;
+    if (plNodeIds.has(pm.nodeId) && !EMIO_ETH_RESERVED_PINS.has(pinUpper)) {
+      usedPhysicalPins.add(pinUpper);
+    }
+  }
+
+  const allocPin = (preferred?: string): string => {
+    const cleanPref = preferred?.toUpperCase().trim();
+    if (
+      cleanPref &&
+      !/^MIO/i.test(cleanPref) &&
+      !EMIO_ETH_RESERVED_PINS.has(cleanPref) &&
+      !usedPhysicalPins.has(cleanPref)
+    ) {
+      usedPhysicalPins.add(cleanPref);
+      return cleanPref;
+    }
+    for (const cand of EBAZ_SPARE_PL_PINS) {
+      if (!usedPhysicalPins.has(cand)) {
+        usedPhysicalPins.add(cand);
+        return cand;
+      }
+    }
+    return 'A20';
+  };
+
+  const constrainScalarPort = (portName: string, ebazPin: string, comment?: string) => {
+    if (comment) xdcLines.push(`# ${comment}`);
+    xdcLines.push(
+      `set_property PACKAGE_PIN ${ebazPin} [get_ports {${portName}}]`,
+      `set_property IOSTANDARD LVCMOS33 [get_ports {${portName}}]`,
+      ``
+    );
+  };
+
+  const emittedPortNames = new Set<string>();
+  const registerScalarPort = (
+    rawName: string,
+    dir: 'I' | 'O' | 'IO',
+    physPin: string,
+    connectToPin: string | null,
+    opts?: { isClock?: boolean; clockMhz?: number; comment?: string; constantVal?: number }
+  ): string => {
+    let portName = sanitizeId(rawName).toLowerCase();
+    while (emittedPortNames.has(portName)) {
+      portName = `${portName}_ext`;
+    }
+    emittedPortNames.add(portName);
+    tclLines.push(`create_bd_port -dir ${dir}${opts?.isClock ? ' -type clk' : ''} ${portName}`);
+    if (connectToPin) {
+      tclLines.push(`connect_bd_net [get_bd_ports ${portName}] [get_bd_pins ${connectToPin}]`);
+    } else if (dir === 'O' && opts?.constantVal !== undefined) {
+      const tieInst = `tie_${portName}`;
+      tclLines.push(
+        `create_bd_cell -type ip -vlnv xilinx.com:ip:xlconstant:1.1 ${tieInst}`,
+        `set_property -dict [list CONFIG.CONST_WIDTH {1} CONFIG.CONST_VAL {${opts.constantVal}}] [get_bd_cells ${tieInst}]`,
+        `connect_bd_net [get_bd_pins ${tieInst}/dout] [get_bd_ports ${portName}]`
+      );
+    }
+
+    if (opts?.comment) xdcLines.push(`# ${opts.comment}`);
+    xdcLines.push(
+      `set_property PACKAGE_PIN ${physPin} [get_ports {${portName}}]`,
+      `set_property IOSTANDARD LVCMOS33 [get_ports {${portName}}]`
+    );
+    if (opts?.isClock) {
+      const mhz = opts.clockMhz || 50;
+      const periodNs = (1000 / mhz).toFixed(3);
+      xdcLines.push(`create_clock -period ${periodNs} -name ${portName}_clk [get_ports {${portName}}]`);
+    }
+    xdcLines.push(``);
+    return portName;
+  };
+
+  const wiredClkNets = new Set<string>();
+  const clkGenNode = plNodes.find((n) => n.type === 'clock_gen');
+  const clkWizNodes = plNodes.filter((n) => n.type === 'clock_wiz');
+  const n18Pin = pins.find((p) => p.ebazPin.toUpperCase() === 'N18');
+
+  // 1. Onboard 50 MHz Crystal (N18) -> clock_gen and/or first clock_wiz
+  if (clkGenNode || (clkWizNodes.length > 0 && n18Pin)) {
+    const portName = n18Pin ? sanitizeId(n18Pin.signalName).toLowerCase() : 'pl_clk_n18';
+    emittedPortNames.add(portName);
+    tclLines.push(`create_bd_port -dir I -type clk ${portName}`);
+    xdcLines.push(
+      `# Onboard PL 50MHz Oscillator (Pin N18)`,
+      `set_property PACKAGE_PIN N18 [get_ports {${portName}}]`,
+      `set_property IOSTANDARD LVCMOS33 [get_ports {${portName}}]`,
+      `create_clock -period 20.000 -name pl_xtal_50m [get_ports {${portName}}]`,
+      ``
+    );
+
+    if (clkGenNode) {
+      const inst = sanitizeId(clkGenNode.instanceName || clkGenNode.label);
+      tclLines.push(`connect_bd_net [get_bd_ports ${portName}] [get_bd_pins ${inst}/BUFG_I]`);
+      wiredClkNets.add(`${inst}/BUFG_I`);
+    }
+    if (!clkGenNode && clkWizNodes.length > 0) {
+      const wizInst = sanitizeId(clkWizNodes[0].instanceName || clkWizNodes[0].label);
+      tclLines.push(`connect_bd_net [get_bd_ports ${portName}] [get_bd_pins ${wizInst}/clk_in1]`);
+      wiredClkNets.add(`${wizInst}/clk_in1`);
+    }
+  }
+
+  // Helper to return user-mapped physical pins attached to a specific nodeId
+  const pinsForNode = (nodeId: string, dirFilter?: 'in' | 'out' | 'inout'): PinMapping[] =>
+    pins.filter(
+      (p) =>
+        p.nodeId === nodeId &&
+        p.headerGroup !== 'SD' &&
+        p.headerGroup !== 'EMIO_ETH' &&
+        p.ebazPin.toUpperCase() !== 'N18' &&
+        !/^MIO/i.test(p.ebazPin) &&
+        (!dirFilter || p.direction === dirFilter)
+    );
+
+  // Release any reserved user pins for PL nodes right as we assign them deterministically
+  const claimUserNodePin = (pm: PinMapping | undefined, fallbackHint?: string): string => {
+    if (pm) {
+      const pUp = pm.ebazPin.toUpperCase().trim();
+      if (!EMIO_ETH_RESERVED_PINS.has(pUp) && !/^MIO/i.test(pUp)) {
+        usedPhysicalPins.add(pUp);
+        return pUp;
+      }
+    }
+    return allocPin(fallbackHint);
+  };
+
+  // 2. Wire every PL cell that exposes external FPGA pins
+  for (const node of plNodes) {
+    const inst = sanitizeId(node.instanceName || node.label);
+    const nodePins = pinsForNode(node.id);
+    const slug = inst.toLowerCase();
+
+    switch (node.type) {
+      case 'adc_capture': {
+        const pPin = nodePins.find((p) => p.ebazPin.toUpperCase() === 'F19' || /_p$/i.test(p.signalName)) || nodePins[0];
+        const nPin = nodePins.find((p) => p !== pPin && (p.ebazPin.toUpperCase() === 'F20' || /_n$/i.test(p.signalName))) || nodePins[1];
+        registerScalarPort(
+          `${slug}_adc_p`,
+          'I',
+          claimUserNodePin(pPin, 'F19'),
+          `${inst}/lvds_in_p`,
+          { comment: `${inst} ADC Input P` }
+        );
+        registerScalarPort(
+          `${slug}_adc_n`,
+          'I',
+          claimUserNodePin(nPin, 'F20'),
+          `${inst}/lvds_in_n`,
+          { comment: `${inst} ADC Input N` }
+        );
+        break;
+      }
+
+      case 'adc_dual_ddr': {
+        const portName = `${slug}_ddr_in`;
+        tclLines.push(
+          `create_bd_port -dir I -from 13 -to 0 ${portName}`,
+          `connect_bd_net [get_bd_ports ${portName}] [get_bd_pins ${inst}/ddr_in]`
+        );
+        for (let b = 0; b < 14; b++) {
+          const phys = b === 0 ? claimUserNodePin(nodePins[0], 'H18') : allocPin();
+          constrainScalarPort(`${portName}[${b}]`, phys, b === 0 ? `${inst} 14-bit DDR ADC Bus` : undefined);
+        }
+        break;
+      }
+
+      case 'dac_tx_lvds': {
+        const portName = `${slug}_dac_out`;
+        tclLines.push(
+          `create_bd_port -dir O -from 13 -to 0 ${portName}`,
+          `connect_bd_net [get_bd_ports ${portName}] [get_bd_pins ${inst}/dac_out]`
+        );
+        for (let b = 0; b < 14; b++) {
+          const phys = b === 0 ? claimUserNodePin(nodePins[0], 'D20') : allocPin();
+          constrainScalarPort(`${portName}[${b}]`, phys, b === 0 ? `${inst} 14-bit ODDR DAC Bus` : undefined);
+        }
+        break;
+      }
+
+      case 'axi_pwm': {
+        const portName = `${slug}_pwm_out`;
+        tclLines.push(
+          `create_bd_port -dir O -from 5 -to 0 ${portName}`,
+          `connect_bd_net [get_bd_ports ${portName}] [get_bd_pins ${inst}/pwm_out]`
+        );
+        const preferredList = ['L16', 'K19', 'M18', 'M20', 'L19', 'M19'];
+        for (let b = 0; b < 6; b++) {
+          const phys = claimUserNodePin(nodePins[b], preferredList[b]);
+          constrainScalarPort(`${portName}[${b}]`, phys, b === 0 ? `${inst} 6-Ch Hardware PWM Outputs` : undefined);
+        }
+        break;
+      }
+
+      case 'pdm_mic': {
+        registerScalarPort(
+          `${slug}_pdm_in`,
+          'I',
+          claimUserNodePin(nodePins[0], 'K19'),
+          `${inst}/pdm_in`,
+          { comment: `${inst} MEMS PDM Microphone Data` }
+        );
+        break;
+      }
+
+      case 'tdm_audio': {
+        const dataPort = `${slug}_tdm_data`;
+        tclLines.push(
+          `create_bd_port -dir I -from 7 -to 0 ${dataPort}`,
+          `connect_bd_net [get_bd_ports ${dataPort}] [get_bd_pins ${inst}/ext_data_in]`
+        );
+        for (let b = 0; b < 8; b++) {
+          const phys = allocPin();
+          constrainScalarPort(`${dataPort}[${b}]`, phys, b === 0 ? `${inst} 8-bit TDM Audio Data` : undefined);
+        }
+        registerScalarPort(
+          `${slug}_tdm_sync`,
+          'I',
+          claimUserNodePin(nodePins[0], 'L16'),
+          `${inst}/ext_sync_in`,
+          { comment: `${inst} TDM Frame Sync` }
+        );
+        break;
+      }
+
+      case 'dvp_cam': {
+        const camDataPort = `${slug}_cam_data`;
+        tclLines.push(
+          `create_bd_port -dir I -from 7 -to 0 ${camDataPort}`,
+          `connect_bd_net [get_bd_ports ${camDataPort}] [get_bd_pins ${inst}/ext_data_in]`
+        );
+        for (let b = 0; b < 8; b++) {
+          const phys = allocPin();
+          constrainScalarPort(`${camDataPort}[${b}]`, phys, b === 0 ? `${inst} DVP 8-bit Camera Data` : undefined);
+        }
+        registerScalarPort(
+          `${slug}_cam_vsync`,
+          'I',
+          claimUserNodePin(nodePins[0], 'H17'),
+          `${inst}/ext_sync_in`,
+          { comment: `${inst} DVP Camera Frame Valid/Sync` }
+        );
+        break;
+      }
+
+      case 'hdmi_tx': {
+        const clkP = `${slug}_tmds_clk_p`;
+        const clkN = `${slug}_tmds_clk_n`;
+        const dataP = `${slug}_tmds_data_p`;
+        const dataN = `${slug}_tmds_data_n`;
+        tclLines.push(
+          `create_bd_port -dir O ${clkP}`,
+          `create_bd_port -dir O ${clkN}`,
+          `create_bd_port -dir O -from 2 -to 0 ${dataP}`,
+          `create_bd_port -dir O -from 2 -to 0 ${dataN}`,
+          `connect_bd_net [get_bd_ports ${clkP}] [get_bd_pins ${inst}/tmds_clk_p]`,
+          `connect_bd_net [get_bd_ports ${clkN}] [get_bd_pins ${inst}/tmds_clk_n]`,
+          `connect_bd_net [get_bd_ports ${dataP}] [get_bd_pins ${inst}/tmds_data_p]`,
+          `connect_bd_net [get_bd_ports ${dataN}] [get_bd_pins ${inst}/tmds_data_n]`
+        );
+        const hdmiDefaults = ['V20', 'U19', 'P19', 'R19', 'T20', 'U20', 'P20', 'T19'];
+        const chosen = [
+          claimUserNodePin(nodePins[0], hdmiDefaults[0]),
+          claimUserNodePin(nodePins[1], hdmiDefaults[1]),
+          allocPin(hdmiDefaults[2]),
+          allocPin(hdmiDefaults[3]),
+          allocPin(hdmiDefaults[4]),
+          allocPin(hdmiDefaults[5]),
+          allocPin(hdmiDefaults[6]),
+          allocPin(hdmiDefaults[7]),
+        ];
+        constrainScalarPort(clkP, chosen[0], `${inst} HDMI Output CLK P/N & 3x TMDS Lanes`);
+        constrainScalarPort(clkN, chosen[1]);
+        for (let b = 0; b < 3; b++) {
+          constrainScalarPort(`${dataP}[${b}]`, chosen[2 + b * 2]);
+          constrainScalarPort(`${dataN}[${b}]`, chosen[3 + b * 2]);
+        }
+        break;
+      }
+
+      case 'axi_iic': {
+        const intfPort = `${slug}_iic`;
+        tclLines.push(
+          `create_bd_intf_port -mode Master -vlnv xilinx.com:interface:iic_rtl:1.0 ${intfPort}`,
+          `connect_bd_intf_net [get_bd_intf_pins ${inst}/IIC] [get_bd_intf_ports ${intfPort}]`
+        );
+        constrainScalarPort(`${intfPort}_scl_io`, claimUserNodePin(nodePins[0], 'C20'), `${inst} AXI IIC SCL/SDA`);
+        constrainScalarPort(`${intfPort}_sda_io`, claimUserNodePin(nodePins[1], 'B20'));
+        break;
+      }
+
+      case 'axi_qspi': {
+        const intfPort = `${slug}_spi`;
+        tclLines.push(
+          `create_bd_intf_port -mode Master -vlnv xilinx.com:interface:spi_rtl:1.0 ${intfPort}`,
+          `connect_bd_intf_net [get_bd_intf_pins ${inst}/SPI_0] [get_bd_intf_ports ${intfPort}]`
+        );
+        constrainScalarPort(`${intfPort}_sck_io`, claimUserNodePin(nodePins[0], 'B19'), `${inst} AXI Quad-SPI Master`);
+        constrainScalarPort(`${intfPort}_io0_io`, allocPin('B20'));
+        constrainScalarPort(`${intfPort}_io1_io`, allocPin('A20'));
+        constrainScalarPort(`${intfPort}_ss_io[0]`, allocPin('C20'));
+        break;
+      }
+
+      case 'axi_uartlite': {
+        const intfPort = `${slug}_uart`;
+        tclLines.push(
+          `create_bd_intf_port -mode Master -vlnv xilinx.com:interface:uart_rtl:1.0 ${intfPort}`,
+          `connect_bd_intf_net [get_bd_intf_pins ${inst}/UART] [get_bd_intf_ports ${intfPort}]`
+        );
+        const rxPin = nodePins.find((p) => p.direction === 'in') || nodePins[0];
+        const txPin = nodePins.find((p) => p.direction === 'out') || nodePins[1];
+        constrainScalarPort(`${intfPort}_rxd`, claimUserNodePin(rxPin, 'V20'), `${inst} AXI UARTLite RX/TX`);
+        constrainScalarPort(`${intfPort}_txd`, claimUserNodePin(txPin, 'U20'));
+        break;
+      }
+
+      case 'gpio_pin': {
+        const intfPort = `${slug}_gpio`;
+        const width = Math.max(1, Math.min(8, nodePins.length || 2));
+        const allInputs = nodePins.length > 0 && nodePins.every((p) => p.direction === 'in');
+        const allOutputs = nodePins.length === 0 || nodePins.every((p) => p.direction === 'out');
+        const suffix = allInputs ? 'tri_i' : allOutputs ? 'tri_o' : 'tri_io';
+
+        tclLines.push(
+          `create_bd_intf_port -mode Master -vlnv xilinx.com:interface:gpio_rtl:1.0 ${intfPort}`,
+          `connect_bd_intf_net [get_bd_intf_pins ${inst}/GPIO] [get_bd_intf_ports ${intfPort}]`
+        );
+        const defaults = ['W13', 'W14', 'M20', 'M18', 'L16', 'K19', 'A20', 'H16'];
+        for (let b = 0; b < width; b++) {
+          const phys = claimUserNodePin(nodePins[b], defaults[b]);
+          const portRef = width === 1 ? `${intfPort}_${suffix}[0]` : `${intfPort}_${suffix}[${b}]`;
+          constrainScalarPort(portRef, phys, b === 0 ? `${inst} AXI GPIO (${width}-bit)` : undefined);
+        }
+        break;
+      }
+
+      case 'i2s_rx': {
+        registerScalarPort(
+          `${slug}_sdata_in`,
+          'I',
+          claimUserNodePin(nodePins[0], 'M20'),
+          `${inst}/sdata_0_in`,
+          { comment: `${inst} I2S Receiver Pins` }
+        );
+        registerScalarPort(`${slug}_lrclk`, 'O', allocPin('L16'), `${inst}/lrclk_out`);
+        registerScalarPort(`${slug}_sclk`, 'O', allocPin('K19'), `${inst}/sclk_out`);
+        break;
+      }
+
+      case 'i2s_tx': {
+        registerScalarPort(
+          `${slug}_sdata_out`,
+          'O',
+          claimUserNodePin(nodePins[0], 'M18'),
+          `${inst}/sdata_0_out`,
+          { comment: `${inst} I2S Transmitter Pins` }
+        );
+        registerScalarPort(`${slug}_lrclk`, 'O', allocPin('L19'), `${inst}/lrclk_out`);
+        registerScalarPort(`${slug}_sclk`, 'O', allocPin('M19'), `${inst}/sclk_out`);
+        break;
+      }
+
+      case 'emio_gmii': {
+        tclLines.push(
+          `# Wire PS7 ENET0 EMIO GMII to EBAZ4205 IP101GA PHY bridge (${inst})`,
+          `safe_connect_net processing_system7_0/ENET0_GMII_TX_EN ${inst}/enet0_gmii_tx_en`,
+          `safe_connect_net processing_system7_0/ENET0_GMII_TX_ER ${inst}/enet0_gmii_tx_er`,
+          `safe_connect_net processing_system7_0/ENET0_GMII_TXD ${inst}/enet0_gmii_txd`,
+          `safe_connect_net processing_system7_0/ENET0_GMII_TX_CLK ${inst}/enet0_gmii_tx_clk`,
+          `safe_connect_net processing_system7_0/ENET0_GMII_RX_CLK ${inst}/enet0_gmii_rx_clk`,
+          `safe_connect_net processing_system7_0/ENET0_GMII_RX_DV ${inst}/enet0_gmii_rx_dv`,
+          `safe_connect_net processing_system7_0/ENET0_GMII_RX_ER ${inst}/enet0_gmii_rx_er`,
+          `safe_connect_net processing_system7_0/ENET0_GMII_RXD ${inst}/enet0_gmii_rxd`,
+          `safe_connect_net processing_system7_0/ENET0_GMII_COL ${inst}/enet0_gmii_col`,
+          `safe_connect_net processing_system7_0/ENET0_GMII_CRS ${inst}/enet0_gmii_crs`,
+          `create_bd_port -dir I phy_tx_clk`,
+          `create_bd_port -dir I phy_rx_clk`,
+          `create_bd_port -dir I phy_rx_dv`,
+          `create_bd_port -dir I -from 3 -to 0 phy_rxd`,
+          `create_bd_port -dir O phy_tx_en`,
+          `create_bd_port -dir O -from 3 -to 0 phy_txd`,
+          `connect_bd_net [get_bd_ports phy_tx_clk] [get_bd_pins ${inst}/phy_tx_clk]`,
+          `connect_bd_net [get_bd_ports phy_rx_clk] [get_bd_pins ${inst}/phy_rx_clk]`,
+          `connect_bd_net [get_bd_ports phy_rx_dv] [get_bd_pins ${inst}/phy_rx_dv]`,
+          `connect_bd_net [get_bd_ports phy_rxd] [get_bd_pins ${inst}/phy_rxd]`,
+          `connect_bd_net [get_bd_ports phy_tx_en] [get_bd_pins ${inst}/phy_tx_en]`,
+          `connect_bd_net [get_bd_ports phy_txd] [get_bd_pins ${inst}/phy_txd]`,
+          `create_bd_intf_port -mode Master -vlnv xilinx.com:interface:mdio_rtl:1.0 MDIO_ETHERNET_0_0`,
+          `connect_bd_intf_net [get_bd_intf_pins processing_system7_0/MDIO_ETHERNET_0] [get_bd_intf_ports MDIO_ETHERNET_0_0]`
+        );
+        xdcLines.push(
+          `# EBAZ4205 Onboard IP101GA Ethernet PHY (ENET0 EMIO -> PL IO)`,
+          `set_property PACKAGE_PIN U14 [get_ports {phy_rx_clk}]`,
+          `set_property PACKAGE_PIN U15 [get_ports {phy_tx_clk}]`,
+          `set_property PACKAGE_PIN W16 [get_ports {phy_rx_dv}]`,
+          `set_property PACKAGE_PIN W19 [get_ports {phy_tx_en}]`,
+          `set_property PACKAGE_PIN Y16 [get_ports {phy_rxd[0]}]`,
+          `set_property PACKAGE_PIN V16 [get_ports {phy_rxd[1]}]`,
+          `set_property PACKAGE_PIN V17 [get_ports {phy_rxd[2]}]`,
+          `set_property PACKAGE_PIN Y17 [get_ports {phy_rxd[3]}]`,
+          `set_property PACKAGE_PIN W18 [get_ports {phy_txd[0]}]`,
+          `set_property PACKAGE_PIN Y18 [get_ports {phy_txd[1]}]`,
+          `set_property PACKAGE_PIN V18 [get_ports {phy_txd[2]}]`,
+          `set_property PACKAGE_PIN Y19 [get_ports {phy_txd[3]}]`,
+          `set_property PACKAGE_PIN W15 [get_ports {MDIO_ETHERNET_0_0_mdc}]`,
+          `set_property PACKAGE_PIN Y14 [get_ports {MDIO_ETHERNET_0_0_mdio_io}]`,
+          `set_property IOSTANDARD LVCMOS33 [get_ports {phy_* MDIO_ETHERNET_0_0_*}]`,
+          ``
+        );
+        break;
+      }
+
+      default:
+        break;
+    }
+  }
+
+  // 3. Any extra standalone board output pins attached to PS nodes (e.g., LED_Green W13 on telemetry_sink)
+  // Become clean constant-driven active status LED ports so Vivado has ZERO unconstrained or dangling ports
+  for (const pm of pins) {
+    if (pm.headerGroup === 'SD' || pm.headerGroup === 'EMIO_ETH') continue;
+    if (/^MIO/i.test(pm.ebazPin)) continue;
+    const pinUpper = pm.ebazPin.toUpperCase();
+    if (pinUpper === 'N18' || EMIO_ETH_RESERVED_PINS.has(pinUpper)) continue;
+    if (plNodeIds.has(pm.nodeId)) continue; // Already routed on the owning PL cell
+
+    if (pm.direction === 'out') {
+      registerScalarPort(
+        pm.signalName,
+        'O',
+        claimUserNodePin(pm, pinUpper),
+        null,
+        { constantVal: 1, comment: `Board Status Output (${pm.signalName})` }
+      );
+    }
+  }
+
+  if (xdcLines.length <= 5) {
+    xdcLines.push(`# No external PL physical pins required by current design.`);
+  }
+
+  return { tclLines, xdcLines, wiredClkNets };
+}
+
+function renderPlCellTcl(
+  node: SchematicNode,
+  cellClkMhz: number,
+  pins: PinMapping[],
+  ilaUseAxi: boolean,
+  wizInMhz: number,
+  wizFromPin: boolean
+): string {
   const inst = sanitizeId(node.instanceName || node.label);
   const vlnv = node.vlnv || getBlockLibraryItem(node.type)?.vlnv || 'xilinx.com:ip:axi_gpio:2.0';
   const cfg = node.config || {};
@@ -196,7 +745,8 @@ set_property -dict [list CONFIG.C_BUF_TYPE {BUFG}] [get_bd_cells ${inst}]`;
       return `# [PL] MMCM / PLL Clock Wizard (${node.label})
 create_bd_cell -type ip -vlnv ${vlnv} ${inst}
 set_property -dict [list \\
-  CONFIG.PRIM_IN_FREQ {${clkFreqMhz}.000} \\
+  CONFIG.PRIM_SOURCE {${wizFromPin ? 'Single_ended_clock_capable_pin' : 'Global_buffer'}} \\
+  CONFIG.PRIM_IN_FREQ {${wizInMhz}.000} \\
   CONFIG.CLKOUT1_REQUESTED_OUT_FREQ {${Number(cfg.clockFreqMhz || 125)}.000} \\
   CONFIG.RESET_TYPE {ACTIVE_LOW} \\
 ] [get_bd_cells ${inst}]`;
@@ -205,7 +755,8 @@ set_property -dict [list \\
       return `# [PL] Processor System Reset (${node.label})
 create_bd_cell -type ip -vlnv ${vlnv} ${inst}`;
 
-    case 'dma_controller':
+    case 'dma_controller': {
+      const burst = clampPow2(cfg.burstLength, 2, 256, 16);
       return `# [PL] AXI DMA (${node.label} @ ${cfg.baseAddress || '0x40400000'})
 create_bd_cell -type ip -vlnv ${vlnv} ${inst}
 set_property -dict [list \\
@@ -213,44 +764,65 @@ set_property -dict [list \\
   CONFIG.c_sg_include_stscntrl_strm {0} \\
   CONFIG.c_include_mm2s {0} \\
   CONFIG.c_include_s2mm {1} \\
-  CONFIG.c_s2mm_burst_size {${Number(cfg.burstLength || 16)}} \\
+  CONFIG.c_s2mm_burst_size {${burst}} \\
+  CONFIG.c_m_axi_s2mm_data_width {32} \\
+  CONFIG.c_s_axis_s2mm_tdata_width {32} \\
 ] [get_bd_cells ${inst}]`;
+    }
 
-    case 'axi_vdma':
+    case 'axi_vdma': {
+      const burst = clampPow2(cfg.burstLength, 2, 256, 32);
       return `# [PL] AXI Video DMA (${node.label} @ ${cfg.baseAddress || '0x43000000'})
 create_bd_cell -type ip -vlnv ${vlnv} ${inst}
 set_property -dict [list \\
   CONFIG.c_num_fstores {3} \\
   CONFIG.c_include_mm2s {1} \\
   CONFIG.c_include_s2mm {1} \\
-  CONFIG.c_mm2s_max_burst_length {${Number(cfg.burstLength || 32)}} \\
+  CONFIG.c_mm2s_max_burst_length {${burst}} \\
+  CONFIG.c_s2mm_max_burst_length {${burst}} \\
+  CONFIG.c_m_axis_mm2s_tdata_width {32} \\
+  CONFIG.c_s_axis_s2mm_tdata_width {32} \\
 ] [get_bd_cells ${inst}]`;
+    }
 
-    case 'fifo_buffer':
+    case 'fifo_buffer': {
+      const depth = clampPow2(cfg.bufferSize, 16, 32768, 4096);
       return `# [PL] AXI-Stream Data FIFO (${node.label})
 create_bd_cell -type ip -vlnv ${vlnv} ${inst}
 set_property -dict [list \\
-  CONFIG.FIFO_DEPTH {${cfg.bufferSize || '4096'}} \\
+  CONFIG.FIFO_DEPTH {${depth}} \\
   CONFIG.TDATA_NUM_BYTES {4} \\
+  CONFIG.HAS_TLAST {1} \\
 ] [get_bd_cells ${inst}]`;
+    }
 
     case 'fir_filter':
-      return `# [PL] FIR Compiler Accelerator (${node.label}, ${cfg.taps || 128}-tap)
+      return `# [PL] FIR Compiler Accelerator (${node.label}, 2-path IQ 16-bit)
 create_bd_cell -type ip -vlnv ${vlnv} ${inst}
 set_property -dict [list \\
   CONFIG.CoefficientSource {Vector} \\
-  CONFIG.Number_Paths {1} \\
-  CONFIG.Sample_Frequency {${clkFreqMhz}} \\
-  CONFIG.Clock_Frequency {${Number(cfg.clockFreqMhz || 100)}} \\
+  CONFIG.Number_Paths {2} \\
+  CONFIG.Sample_Frequency {1} \\
+  CONFIG.Clock_Frequency {${cellClkMhz}} \\
+  CONFIG.Data_Width {16} \\
+  CONFIG.Output_Rounding_Mode {Truncate_LSBs} \\
+  CONFIG.Output_Width {16} \\
+  CONFIG.DATA_Has_TLAST {Packet_Framing} \\
+  CONFIG.Has_ARESETn {true} \\
 ] [get_bd_cells ${inst}]`;
 
-    case 'fft_pl_ip':
-      return `# [PL] Xilinx Pipelined FFT (${node.label}, ${cfg.fftSize || 2048}-pt)
+    case 'fft_pl_ip': {
+      const xfftLen = clampPow2(cfg.fftSize, 8, 65536, 2048);
+      return `# [PL] Xilinx Pipelined FFT (${node.label}, ${xfftLen}-pt)
 create_bd_cell -type ip -vlnv ${vlnv} ${inst}
 set_property -dict [list \\
-  CONFIG.transform_length {${Number(cfg.fftSize || 2048)}} \\
+  CONFIG.transform_length {${xfftLen}} \\
   CONFIG.implementation_options {pipelined_streaming_io} \\
+  CONFIG.input_width {16} \\
+  CONFIG.phase_factor_width {16} \\
+  CONFIG.aresetn {true} \\
 ] [get_bd_cells ${inst}]`;
+    }
 
     case 'cic_decimator':
       return `# [PL] CIC Compiler Decimator (${node.label})
@@ -259,7 +831,60 @@ set_property -dict [list \\
   CONFIG.Filter_Type {Decimation} \\
   CONFIG.Number_Of_Stages {5} \\
   CONFIG.Fixed_Or_Initial_Rate {64} \\
+  CONFIG.Number_Of_Channels {2} \\
+  CONFIG.Input_Data_Width {16} \\
+  CONFIG.Output_Data_Width {16} \\
+] [get_bd_cells ${inst}]
+catch { set_property CONFIG.Has_ARESETN {true} [get_bd_cells ${inst}] }`;
+
+    case 'cordic_ip':
+      return `# [PL] CORDIC Rect-to-Polar Magnitude/Phase (${node.label})
+create_bd_cell -type ip -vlnv ${vlnv} ${inst}
+set_property -dict [list \\
+  CONFIG.Functional_Selection {Translate} \\
+  CONFIG.Data_Format {SignedFraction} \\
+  CONFIG.Input_Width {16} \\
+  CONFIG.Output_Width {16} \\
+  CONFIG.aresetn {true} \\
 ] [get_bd_cells ${inst}]`;
+
+    case 'signal_source':
+      return `# [PL] DDS Compiler NCO (${node.label})
+create_bd_cell -type ip -vlnv ${vlnv} ${inst}
+set_property -dict [list \\
+  CONFIG.PartsPresent {Phase_Generator_and_SIN_COS_LUT} \\
+  CONFIG.DDS_Clock_Rate {${cellClkMhz}} \\
+  CONFIG.Parameter_Entry {Hardware_Parameters} \\
+  CONFIG.Phase_Width {32} \\
+  CONFIG.Output_Width {16} \\
+  CONFIG.Has_ARESETn {true} \\
+] [get_bd_cells ${inst}]`;
+
+    case 'complex_mult':
+      return `# [PL] DSP48 Complex Multiplier (${node.label})
+create_bd_cell -type ip -vlnv ${vlnv} ${inst}
+set_property -dict [list \\
+  CONFIG.APortWidth {16} \\
+  CONFIG.BPortWidth {16} \\
+  CONFIG.OutputWidth {16} \\
+] [get_bd_cells ${inst}]
+catch { set_property CONFIG.Has_ARESETn {true} [get_bd_cells ${inst}] }
+catch { set_property CONFIG.ARESETN {true} [get_bd_cells ${inst}] }`;
+
+    case 'viterbi_fec':
+      return `# [PL] Viterbi FEC Decoder (${node.label})
+create_bd_cell -type ip -vlnv ${vlnv} ${inst}
+catch { set_property CONFIG.Has_ARESETn {true} [get_bd_cells ${inst}] }`;
+
+    case 'i2s_rx':
+      return `# [PL] I2S Master Audio Receiver (${node.label})
+create_bd_cell -type ip -vlnv ${vlnv} ${inst}
+set_property -dict [list CONFIG.C_IS_MASTER {1} CONFIG.C_DWIDTH {24}] [get_bd_cells ${inst}]`;
+
+    case 'i2s_tx':
+      return `# [PL] I2S Master Audio Transmitter (${node.label})
+create_bd_cell -type ip -vlnv ${vlnv} ${inst}
+set_property -dict [list CONFIG.C_IS_MASTER {1} CONFIG.C_DWIDTH {24}] [get_bd_cells ${inst}]`;
 
     case 'axi_iic':
       return `# [PL] AXI IIC Master (${node.label} @ ${cfg.baseAddress || '0x41600000'})
@@ -269,27 +894,59 @@ set_property -dict [list CONFIG.IIC_FREQ_KHZ {400}] [get_bd_cells ${inst}]`;
     case 'axi_qspi':
       return `# [PL] AXI Quad SPI (${node.label} @ ${cfg.baseAddress || '0x41E00000'})
 create_bd_cell -type ip -vlnv ${vlnv} ${inst}
-set_property -dict [list CONFIG.C_SCK_RATIO {4} CONFIG.C_USE_STARTUP {0}] [get_bd_cells ${inst}]`;
+set_property -dict [list CONFIG.C_SPI_MODE {0} CONFIG.C_SCK_RATIO {4} CONFIG.C_USE_STARTUP {0}] [get_bd_cells ${inst}]`;
 
     case 'axi_uartlite':
       return `# [PL] AXI UARTLite (${node.label} @ ${cfg.baseAddress || '0x42C00000'})
 create_bd_cell -type ip -vlnv ${vlnv} ${inst}
 set_property -dict [list CONFIG.C_BAUDRATE {921600} CONFIG.C_DATA_BITS {8}] [get_bd_cells ${inst}]`;
 
-    case 'gpio_pin':
+    case 'gpio_pin': {
+      const nodePins = pins.filter(
+        (p) => p.nodeId === node.id && p.headerGroup !== 'SD' && p.headerGroup !== 'EMIO_ETH'
+      );
+      const width = Math.max(1, Math.min(8, nodePins.length || 2));
+      const allInputs = nodePins.length > 0 && nodePins.every((p) => p.direction === 'in');
+      const allOutputs = nodePins.length === 0 || nodePins.every((p) => p.direction === 'out');
+      const modeProp = allInputs
+        ? ' CONFIG.C_ALL_INPUTS {1}'
+        : allOutputs
+        ? ' CONFIG.C_ALL_OUTPUTS {1}'
+        : '';
       return `# [PL] AXI GPIO (${node.label} @ ${cfg.baseAddress || '0x41200000'})
 create_bd_cell -type ip -vlnv ${vlnv} ${inst}
-set_property -dict [list CONFIG.C_GPIO_WIDTH {8}] [get_bd_cells ${inst}]`;
+set_property -dict [list CONFIG.C_GPIO_WIDTH {${width}}${modeProp}] [get_bd_cells ${inst}]`;
+    }
 
     case 'xadc_wiz':
       return `# [PL] Zynq XADC Wizard (${node.label} @ ${cfg.baseAddress || '0x43C2C000'})
 create_bd_cell -type ip -vlnv ${vlnv} ${inst}
-set_property -dict [list CONFIG.CHANNEL_ENABLE_TEMPERATURE {true} CONFIG.OT_ALARM {true}] [get_bd_cells ${inst}]`;
+set_property -dict [list \\
+  CONFIG.ENABLE_AXI {true} \\
+  CONFIG.ENABLE_AXI4STREAM {true} \\
+  CONFIG.CHANNEL_ENABLE_TEMPERATURE {true} \\
+  CONFIG.OT_ALARM {true} \\
+] [get_bd_cells ${inst}]`;
 
-    case 'ila_probe':
-      return `# [PL] Integrated Logic Analyzer (${node.label})
+    case 'ila_probe': {
+      const depth = clampPow2(cfg.bufferSize, 1024, 65536, 4096);
+      if (ilaUseAxi) {
+        return `# [PL] Integrated Logic Analyzer AXI4-Stream Monitor (${node.label})
 create_bd_cell -type ip -vlnv ${vlnv} ${inst}
-set_property -dict [list CONFIG.C_DATA_DEPTH {${cfg.bufferSize || '4096'}} CONFIG.C_NUM_OF_PROBES {2}] [get_bd_cells ${inst}]`;
+set_property -dict [list \\
+  CONFIG.C_DATA_DEPTH {${depth}} \\
+  CONFIG.C_MONITOR_TYPE {AXI} \\
+  CONFIG.C_SLOT_0_AXI_PROTOCOL {AXI4S} \\
+] [get_bd_cells ${inst}]`;
+      }
+      return `# [PL] Integrated Logic Analyzer Native Probe (${node.label})
+create_bd_cell -type ip -vlnv ${vlnv} ${inst}
+set_property -dict [list \\
+  CONFIG.C_DATA_DEPTH {${depth}} \\
+  CONFIG.C_MONITOR_TYPE {Native} \\
+  CONFIG.C_NUM_OF_PROBES {1} \\
+] [get_bd_cells ${inst}]`;
+    }
 
     default:
       return `# [PL] Bitstream IP Core (${node.label}${cfg.baseAddress ? ` @ ${cfg.baseAddress}` : ''})
@@ -309,26 +966,128 @@ export function generateVivadoTcl(
   const nodeMap = new Map(nodes.map((n) => [n.id, n]));
 
   const rtlFiles = generateProjectVerilogFiles(nodes);
-  const clkNode = nodes.find((n) => n.type === 'clock_gen');
-  const clkMhz = Number(clkNode?.config?.clockFreqMhz ?? project.clockFreqMhz) || 50;
-  const plFreqHz = clkMhz * 1_000_000;
+  const clkGenNode = plNodes.find((n) => n.type === 'clock_gen');
+  const ps7FclkMhz = Math.min(200, Math.max(10, Math.round(Number(project.clockFreqMhz) || 50)));
 
   const dmaNode = plNodes.find((n) => n.type === 'dma_controller');
   const vdmaNode = plNodes.find((n) => n.type === 'axi_vdma');
-  const hasEmioGmii = plNodes.some((n) => n.type === 'emio_gmii');
-  const hasSdPs = psNodes.some((n) => n.type === 'ps_sd_fatfs');
   const hasRtcI2cPs = psNodes.some((n) => n.type === 'ps_mio_i2c');
   const hasHpDma = Boolean(dmaNode || vdmaNode);
 
+  // Determine if any ILA probe receives an AXI-Stream edge
+  const ilaNodesWithAxiStream = new Set<string>();
+  for (const e of edges) {
+    const tgt = nodeMap.get(e.target);
+    const src = nodeMap.get(e.source);
+    if (tgt?.type === 'ila_probe' && src && getNodeDomain(src) === 'pl' && e.signalType !== 'clock') {
+      ilaNodesWithAxiStream.add(tgt.id);
+    }
+  }
+
+  // External port + XDC plan (1-to-1 guaranteed)
+  const extPlan = buildExternalPortAndXdcPlan(project, nodes, pins, ps7FclkMhz);
+
+  // Clock domain tracking per cell instance
+  interface ClockDomainInfo {
+    clkNet: string;
+    rstNet: string;
+    freqMhz: number;
+  }
+  const fclkDomain: ClockDomainInfo = {
+    clkNet: 'processing_system7_0/FCLK_CLK0',
+    rstNet: `rst_ps7_0_${ps7FclkMhz}M/peripheral_aresetn`,
+    freqMhz: ps7FclkMhz,
+  };
+
+  const extraResetCells: string[] = [];
+  const sourceDomainByNodeId = new Map<string, ClockDomainInfo>();
+  if (clkGenNode) {
+    const cgInst = sanitizeId(clkGenNode.instanceName || clkGenNode.label);
+    const cgRstInst = `rst_${cgInst.toLowerCase()}`;
+    sourceDomainByNodeId.set(clkGenNode.id, {
+      clkNet: `${cgInst}/BUFG_O`,
+      rstNet: `${cgRstInst}/peripheral_aresetn`,
+      freqMhz: 50,
+    });
+  }
+  for (const wiz of plNodes.filter((n) => n.type === 'clock_wiz')) {
+    const wizInst = sanitizeId(wiz.instanceName || wiz.label);
+    const wizRstInst = `rst_${wizInst.toLowerCase()}`;
+    sourceDomainByNodeId.set(wiz.id, {
+      clkNet: `${wizInst}/clk_out1`,
+      rstNet: `${wizRstInst}/peripheral_aresetn`,
+      freqMhz: Math.min(400, Math.max(10, Math.round(Number(wiz.config?.clockFreqMhz || 125)))),
+    });
+  }
+
+  // Determine target cell clock domain from explicit schematic clock edges
+  const cellDomainById = new Map<string, ClockDomainInfo>();
+  for (const plNode of plNodes) {
+    cellDomainById.set(plNode.id, fclkDomain);
+  }
+  for (const e of edges) {
+    if (e.signalType !== 'clock') continue;
+    const src = nodeMap.get(e.source);
+    const tgt = nodeMap.get(e.target);
+    if (!src || !tgt || getNodeDomain(tgt) !== 'pl') continue;
+    const srcDom = sourceDomainByNodeId.get(src.id);
+    if (srcDom && tgt.type !== 'clock_wiz' && tgt.type !== 'clock_gen') {
+      cellDomainById.set(tgt.id, srcDom);
+    }
+  }
+
+  // Check which secondary clock reset controllers are actually referenced
+  const usedClkGenDomain = Array.from(cellDomainById.values()).some(
+    (d) => clkGenNode && d.clkNet.startsWith(`${sanitizeId(clkGenNode.instanceName || clkGenNode.label)}/`)
+  );
+  if (clkGenNode && usedClkGenDomain) {
+    const cgInst = sanitizeId(clkGenNode.instanceName || clkGenNode.label);
+    const cgRstInst = `rst_${cgInst.toLowerCase()}`;
+    extraResetCells.push(
+      `create_bd_cell -type ip -vlnv xilinx.com:ip:proc_sys_reset:5.0 ${cgRstInst}`,
+      `connect_bd_net [get_bd_pins ${cgInst}/BUFG_O] [get_bd_pins ${cgRstInst}/slowest_sync_clk]`,
+      `connect_bd_net [get_bd_pins processing_system7_0/FCLK_RESET0_N] [get_bd_pins ${cgRstInst}/ext_reset_in]`
+    );
+  }
+  for (const wiz of plNodes.filter((n) => n.type === 'clock_wiz')) {
+    const wizInst = sanitizeId(wiz.instanceName || wiz.label);
+    const wizRstInst = `rst_${wizInst.toLowerCase()}`;
+    const usedWiz = Array.from(cellDomainById.values()).some((d) => d.clkNet.startsWith(`${wizInst}/`));
+    if (usedWiz) {
+      extraResetCells.push(
+        `create_bd_cell -type ip -vlnv xilinx.com:ip:proc_sys_reset:5.0 ${wizRstInst}`,
+        `connect_bd_net [get_bd_pins ${wizInst}/clk_out1] [get_bd_pins ${wizRstInst}/slowest_sync_clk]`,
+        `connect_bd_net [get_bd_pins ${wizInst}/locked] [get_bd_pins ${wizRstInst}/dcm_locked]`,
+        `connect_bd_net [get_bd_pins processing_system7_0/FCLK_RESET0_N] [get_bd_pins ${wizRstInst}/ext_reset_in]`
+      );
+    }
+  }
+
+  // Track clk_wiz input clocks and render PL cells (excluding axi_interconnect unless explicitly bridged)
+  const wizNodes = plNodes.filter((n) => n.type === 'clock_wiz');
+  const firstWizInFromPin = Boolean(wizNodes.length > 0 && !clkGenNode && pins.some((p) => p.ebazPin.toUpperCase() === 'N18'));
+
+  const instantiatedPlNodes = plNodes.filter((n) => n.type !== 'axi_interconnect');
   const rtlAddCommands =
     rtlFiles.length > 0
       ? rtlFiles.map((f) => `add_files -norecurse ./rtl/${f.filename}`).join('\n') +
         '\nupdate_compile_order -fileset sources_1'
       : '# (Only built-in Xilinx catalog IP cores required)';
 
-  const plIpTcl = plNodes
-    .filter((n) => n.type !== 'proc_reset')
-    .map((n) => renderPlCellTcl(n, clkMhz))
+  const plIpTcl = instantiatedPlNodes
+    .map((n, idx) => {
+      const dom = cellDomainById.get(n.id) || fclkDomain;
+      const wizFromPin = n.type === 'clock_wiz' && idx === instantiatedPlNodes.indexOf(wizNodes[0]) && firstWizInFromPin;
+      const wizInMhz = wizFromPin ? 50 : clkGenNode ? 50 : ps7FclkMhz;
+      return renderPlCellTcl(
+        n,
+        dom.freqMhz,
+        pins,
+        ilaNodesWithAxiStream.has(n.id),
+        wizInMhz,
+        wizFromPin
+      );
+    })
     .join('\n\n');
 
   const psSummaryComments =
@@ -341,13 +1100,21 @@ export function generateVivadoTcl(
           .join('\n')
       : '#   - (No standalone PS task nodes placed; default FreeRTOS kernel active)';
 
-  // Dynamic PL-to-PL & PL-to-PS schematic edge wiring (evaluated before default FCLK_CLK0 to avoid dual-driver BD errors)
+  // Collect schematic edges for PL->PS IRQs/HP0 and PL->PL clock/stream/net links
   const dynamicWireLines: string[] = [];
   const emittedWires = new Set<string>();
-  const drivenNetTargets = new Set<string>();
-  const drivenIntfTargets = new Set<string>();
+  const drivenNetTargets = new Set<string>(extPlan.wiredClkNets);
   const irqSources: string[] = [];
   const hp0Masters: string[] = [];
+
+  interface StreamConnection {
+    srcNode: SchematicNode;
+    srcPin: string;
+    tgtNode: SchematicNode;
+    tgtPin: string;
+  }
+  const streamConns: StreamConnection[] = [];
+  const drivenCmpyPortB = new Set<string>();
 
   for (const e of edges) {
     const src = nodeMap.get(e.source);
@@ -358,14 +1125,13 @@ export function generateVivadoTcl(
     const tgtDomain = getNodeDomain(tgt);
     if (srcDomain === 'ps' && tgtDomain === 'ps') continue;
 
-    // PL -> PS DMA / Memory Sink maps to Zynq S_AXI_HP0
     if (srcDomain === 'pl' && tgtDomain === 'ps') {
-      const sPin = resolveBdEdgePins(src, e.sourceHandle, 'source');
+      const sPin = resolveBdEdgePins(src, e.sourceHandle, 'source', ilaNodesWithAxiStream.has(src.id));
       if (e.signalType === 'irq' && sPin?.kind === 'net') {
         if (!irqSources.includes(`[get_bd_pins ${sPin.path}]`)) {
           irqSources.push(`[get_bd_pins ${sPin.path}]`);
         }
-      } else if (sPin?.kind === 'intf' && (src.type === 'dma_controller' || src.type === 'axi_vdma')) {
+      } else if (sPin?.kind === 'intf' && src.type === 'dma_controller') {
         if (!hp0Masters.includes(sPin.path)) {
           hp0Masters.push(sPin.path);
         }
@@ -374,64 +1140,242 @@ export function generateVivadoTcl(
     }
 
     if (srcDomain !== 'pl' || tgtDomain !== 'pl') continue;
+    if (src.type === 'axi_interconnect' || tgt.type === 'axi_interconnect') continue;
 
-    const sPin = resolveBdEdgePins(src, e.sourceHandle, 'source');
-    const tPin = resolveBdEdgePins(tgt, e.targetHandle, 'target');
+    const sPin = resolveBdEdgePins(src, e.sourceHandle, 'source', ilaNodesWithAxiStream.has(src.id));
+    const tPin = resolveBdEdgePins(tgt, e.targetHandle, 'target', ilaNodesWithAxiStream.has(tgt.id));
     if (!sPin || !tPin) continue;
 
     if (sPin.kind === 'intf' && tPin.kind === 'intf') {
-      if (drivenIntfTargets.has(tPin.path)) {
-        dynamicWireLines.push(
-          `# [BD GUARD] Skipped fan-in collision on ${tPin.path} (already driven; extra master ${sPin.path} requires axis_switch)`
-        );
+      // Only connect AXI-Stream <-> AXI-Stream (avoid AXI-MM <-> AXI-Stream mismatch)
+      if (tPin.path.endsWith('/S_AXI') || sPin.path.endsWith('/M_AXI_S2MM') || sPin.path.endsWith('/M_AXI_MM2S')) {
         continue;
       }
-      const cmd = `connect_bd_intf_net [get_bd_intf_pins ${sPin.path}] [get_bd_intf_pins ${tPin.path}]`;
-      if (!emittedWires.has(cmd)) {
-        emittedWires.add(cmd);
-        drivenIntfTargets.add(tPin.path);
-        dynamicWireLines.push(cmd);
+      streamConns.push({ srcNode: src, srcPin: sPin.path, tgtNode: tgt, tgtPin: tPin.path });
+      if (tgt.type === 'complex_mult' && tPin.path.endsWith('/S_AXIS_B')) {
+        drivenCmpyPortB.add(tgt.id);
       }
     } else if (sPin.kind === 'net' && tPin.kind === 'net') {
-      if (drivenNetTargets.has(tPin.path)) {
-        dynamicWireLines.push(
-          `# [BD GUARD] Skipped duplicate net driver on ${tPin.path} from ${sPin.path}`
-        );
-        continue;
-      }
-      const cmd = `connect_bd_net [get_bd_pins ${sPin.path}] [get_bd_pins ${tPin.path}]`;
-      if (!emittedWires.has(cmd)) {
-        emittedWires.add(cmd);
+      if (!drivenNetTargets.has(tPin.path)) {
         drivenNetTargets.add(tPin.path);
-        dynamicWireLines.push(cmd);
+        const cmd = `safe_connect_net ${sPin.path} ${tPin.path}`;
+        if (!emittedWires.has(cmd)) {
+          emittedWires.add(cmd);
+          dynamicWireLines.push(cmd);
+        }
       }
     }
   }
 
-  const clkResetLines: string[] = [];
-  for (const plNode of plNodes) {
-    if (plNode.type === 'proc_reset') continue;
+  // Always wire axi_dma / axi_vdma AXI-MM masters to HP0 when present
+  for (const plNode of instantiatedPlNodes) {
     const inst = sanitizeId(plNode.instanceName || plNode.label);
+    if (plNode.type === 'dma_controller') {
+      const p = `${inst}/M_AXI_S2MM`;
+      if (!hp0Masters.includes(p)) hp0Masters.push(p);
+    } else if (plNode.type === 'axi_vdma') {
+      const mm2s = `${inst}/M_AXI_MM2S`;
+      const s2mm = `${inst}/M_AXI_S2MM`;
+      if (!hp0Masters.includes(mm2s)) hp0Masters.push(mm2s);
+      if (!hp0Masters.includes(s2mm)) hp0Masters.push(s2mm);
+    }
+  }
+
+  // Wire clock_wiz & proc_reset default clock/reset nets cleanly
+  for (const plNode of instantiatedPlNodes) {
+    const inst = sanitizeId(plNode.instanceName || plNode.label);
+    if (plNode.type === 'clock_wiz') {
+      const clkIn = `${inst}/clk_in1`;
+      if (!drivenNetTargets.has(clkIn)) {
+        drivenNetTargets.add(clkIn);
+        const fallbackClk = clkGenNode
+          ? `${sanitizeId(clkGenNode.instanceName || clkGenNode.label)}/BUFG_O`
+          : 'processing_system7_0/FCLK_CLK0';
+        dynamicWireLines.push(`safe_connect_net ${fallbackClk} ${clkIn}`);
+      }
+      const rstIn = `${inst}/resetn`;
+      if (!drivenNetTargets.has(rstIn)) {
+        drivenNetTargets.add(rstIn);
+        dynamicWireLines.push(`safe_connect_net rst_ps7_0_${ps7FclkMhz}M/peripheral_aresetn ${rstIn}`);
+      }
+    } else if (plNode.type === 'proc_reset') {
+      const slowClk = `${inst}/slowest_sync_clk`;
+      if (!drivenNetTargets.has(slowClk)) {
+        drivenNetTargets.add(slowClk);
+        dynamicWireLines.push(`safe_connect_net processing_system7_0/FCLK_CLK0 ${slowClk}`);
+      }
+      const extRst = `${inst}/ext_reset_in`;
+      if (!drivenNetTargets.has(extRst)) {
+        drivenNetTargets.add(extRst);
+        dynamicWireLines.push(`safe_connect_net processing_system7_0/FCLK_RESET0_N ${extRst}`);
+      }
+    }
+  }
+
+  // Wire remaining cell clock & reset pins using each cell's assigned ClockDomainInfo
+  const clkResetLines: string[] = [];
+  for (const plNode of instantiatedPlNodes) {
+    const inst = sanitizeId(plNode.instanceName || plNode.label);
+    const dom = cellDomainById.get(plNode.id) || fclkDomain;
     const clkPins = getBdClkPins(plNode);
-    const rstPin = getBdResetPin(plNode);
+    const rstPins = getBdResetPins(plNode);
+
     for (const clkPin of clkPins) {
       const fullClkPin = `${inst}/${clkPin}`;
       if (!drivenNetTargets.has(fullClkPin)) {
         drivenNetTargets.add(fullClkPin);
-        clkResetLines.push(
-          `connect_bd_net [get_bd_pins processing_system7_0/FCLK_CLK0] [get_bd_pins ${fullClkPin}]`
-        );
+        // i2s AXI-Lite control interface stays synced to FCLK_CLK0
+        const targetNet = clkPin === 's_axi_ctrl_aclk' ? fclkDomain.clkNet : dom.clkNet;
+        clkResetLines.push(`safe_connect_net ${targetNet} ${fullClkPin}`);
       }
     }
-    if (rstPin && !drivenNetTargets.has(`${inst}/${rstPin}`)) {
-      drivenNetTargets.add(`${inst}/${rstPin}`);
-      clkResetLines.push(
-        `connect_bd_net [get_bd_pins rst_ps7_0_${clkMhz}M/peripheral_aresetn] [get_bd_pins ${inst}/${rstPin}]`
+    for (const rstPin of rstPins) {
+      const fullRstPin = `${inst}/${rstPin}`;
+      if (!drivenNetTargets.has(fullRstPin)) {
+        drivenNetTargets.add(fullRstPin);
+        const targetRst = rstPin === 's_axi_ctrl_aresetn' ? fclkDomain.rstNet : dom.rstNet;
+        clkResetLines.push(`safe_connect_net ${targetRst} ${fullRstPin}`);
+      }
+    }
+    if (plNode.type === 'i2s_rx' || plNode.type === 'i2s_tx') {
+      clkResetLines.push(`safe_connect_net rst_ps7_0_${ps7FclkMhz}M/peripheral_reset ${inst}/aud_mrst`);
+    }
+  }
+
+  // Resolve AXI-Stream fanout (axis_broadcaster), cross-clock CDC (axis_clock_converter), and fan-in (axis_switch)
+  const bySourcePin = new Map<string, StreamConnection[]>();
+  for (const c of streamConns) {
+    const arr = bySourcePin.get(c.srcPin) || [];
+    arr.push(c);
+    bySourcePin.set(c.srcPin, arr);
+  }
+
+  let cdcCounter = 0;
+  let bcastCounter = 0;
+  let switchCounter = 0;
+
+  interface FinalTargetFeed {
+    srcPinPath: string;
+    srcNode: SchematicNode;
+    tgtNode: SchematicNode;
+    tgtPinPath: string;
+  }
+  const resolvedFeeds: FinalTargetFeed[] = [];
+
+  for (const [srcPin, group] of bySourcePin.entries()) {
+    const srcNode = group[0].srcNode;
+    const srcDom = cellDomainById.get(srcNode.id) || fclkDomain;
+
+    if (group.length === 1) {
+      resolvedFeeds.push({
+        srcPinPath: srcPin,
+        srcNode,
+        tgtNode: group[0].tgtNode,
+        tgtPinPath: group[0].tgtPin,
+      });
+    } else {
+      bcastCounter++;
+      const bInst = `axis_bcast_${bcastCounter}`;
+      dynamicWireLines.push(
+        `create_bd_cell -type ip -vlnv xilinx.com:ip:axis_broadcaster:1.1 ${bInst}`,
+        `set_property -dict [list CONFIG.NUM_MI {${group.length}} CONFIG.S_TDATA_NUM_BYTES {4} CONFIG.M_TDATA_NUM_BYTES {4} CONFIG.HAS_TLAST {1}] [get_bd_cells ${bInst}]`,
+        `safe_connect_net ${srcDom.clkNet} ${bInst}/aclk`,
+        `safe_connect_net ${srcDom.rstNet} ${bInst}/aresetn`,
+        `connect_bd_intf_net [get_bd_intf_pins ${srcPin}] [get_bd_intf_pins ${bInst}/S_AXIS]`
+      );
+      group.forEach((g, idx) => {
+        const mIdx = String(idx).padStart(2, '0');
+        resolvedFeeds.push({
+          srcPinPath: `${bInst}/M${mIdx}_AXIS`,
+          srcNode,
+          tgtNode: g.tgtNode,
+          tgtPinPath: g.tgtPin,
+        });
+      });
+    }
+  }
+
+  // Group resolved feeds by target pin (handling cross-clock CDC and N-to-1 switch)
+  const byTargetPin = new Map<string, FinalTargetFeed[]>();
+  for (const f of resolvedFeeds) {
+    const arr = byTargetPin.get(f.tgtPinPath) || [];
+    arr.push(f);
+    byTargetPin.set(f.tgtPinPath, arr);
+  }
+
+  const alignStreamClock = (
+    srcPinPath: string,
+    srcDom: ClockDomainInfo,
+    tgtDom: ClockDomainInfo
+  ): string => {
+    if (srcDom.clkNet === tgtDom.clkNet) return srcPinPath;
+    cdcCounter++;
+    const cdcInst = `axis_cdc_${cdcCounter}`;
+    dynamicWireLines.push(
+      `create_bd_cell -type ip -vlnv xilinx.com:ip:axis_clock_converter:1.1 ${cdcInst}`,
+      `set_property -dict [list CONFIG.TDATA_NUM_BYTES {4} CONFIG.HAS_TLAST {1}] [get_bd_cells ${cdcInst}]`,
+      `safe_connect_net ${srcDom.clkNet} ${cdcInst}/s_axis_aclk`,
+      `safe_connect_net ${srcDom.rstNet} ${cdcInst}/s_axis_aresetn`,
+      `safe_connect_net ${tgtDom.clkNet} ${cdcInst}/m_axis_aclk`,
+      `safe_connect_net ${tgtDom.rstNet} ${cdcInst}/m_axis_aresetn`,
+      `connect_bd_intf_net [get_bd_intf_pins ${srcPinPath}] [get_bd_intf_pins ${cdcInst}/S_AXIS]`
+    );
+    return `${cdcInst}/M_AXIS`;
+  };
+
+  for (const [tgtPinPath, feeds] of byTargetPin.entries()) {
+    const tgtNode = feeds[0].tgtNode;
+    const tgtDom = cellDomainById.get(tgtNode.id) || fclkDomain;
+
+    if (feeds.length === 1) {
+      const srcDom = cellDomainById.get(feeds[0].srcNode.id) || fclkDomain;
+      const alignedSrcPin = alignStreamClock(feeds[0].srcPinPath, srcDom, tgtDom);
+      dynamicWireLines.push(
+        `connect_bd_intf_net [get_bd_intf_pins ${alignedSrcPin}] [get_bd_intf_pins ${tgtPinPath}]`
+      );
+    } else {
+      switchCounter++;
+      const swInst = `axis_sw_${switchCounter}`;
+      dynamicWireLines.push(
+        `create_bd_cell -type ip -vlnv xilinx.com:ip:axis_switch:1.1 ${swInst}`,
+        `set_property -dict [list CONFIG.NUM_SI {${feeds.length}} CONFIG.NUM_MI {1} CONFIG.TDATA_NUM_BYTES {4} CONFIG.HAS_TLAST {1} CONFIG.HAS_TREADY {1}] [get_bd_cells ${swInst}]`,
+        `safe_connect_net ${tgtDom.clkNet} ${swInst}/aclk`,
+        `safe_connect_net ${tgtDom.rstNet} ${swInst}/aresetn`
+      );
+      feeds.forEach((f, idx) => {
+        const srcDom = cellDomainById.get(f.srcNode.id) || fclkDomain;
+        const alignedSrcPin = alignStreamClock(f.srcPinPath, srcDom, tgtDom);
+        const sIdx = String(idx).padStart(2, '0');
+        dynamicWireLines.push(
+          `connect_bd_intf_net [get_bd_intf_pins ${alignedSrcPin}] [get_bd_intf_pins ${swInst}/S${sIdx}_AXIS]`
+        );
+      });
+      dynamicWireLines.push(
+        `connect_bd_intf_net [get_bd_intf_pins ${swInst}/M00_AXIS] [get_bd_intf_pins ${tgtPinPath}]`
       );
     }
   }
 
-  // Resolve all AXI-Lite / AXI4-MM Slave cells (Custom AXI4-Lite RTL + Xilinx Catalog IP)
+  // Tie off required Complex Multiplier S_AXIS_B or Native ILA probe0 if left unconnected
+  for (const plNode of instantiatedPlNodes) {
+    const inst = sanitizeId(plNode.instanceName || plNode.label);
+    if (plNode.type === 'complex_mult' && !drivenCmpyPortB.has(plNode.id)) {
+      const cOne = `const_${inst.toLowerCase()}_bval`;
+      const cData = `const_${inst.toLowerCase()}_bdat`;
+      dynamicWireLines.push(
+        `create_bd_cell -type ip -vlnv xilinx.com:ip:xlconstant:1.1 ${cOne}`,
+        `set_property -dict [list CONFIG.CONST_WIDTH {1} CONFIG.CONST_VAL {1}] [get_bd_cells ${cOne}]`,
+        `safe_connect_net ${cOne}/dout ${inst}/s_axis_b_tvalid`,
+        `create_bd_cell -type ip -vlnv xilinx.com:ip:xlconstant:1.1 ${cData}`,
+        `set_property -dict [list CONFIG.CONST_WIDTH {32} CONFIG.CONST_VAL {0x00004000}] [get_bd_cells ${cData}]`,
+        `safe_connect_net ${cData}/dout ${inst}/s_axis_b_tdata`
+      );
+    } else if (plNode.type === 'ila_probe' && !ilaNodesWithAxiStream.has(plNode.id)) {
+      dynamicWireLines.push(`safe_connect_net processing_system7_0/FCLK_RESET0_N ${inst}/probe0`);
+    }
+  }
+
+  // Resolve all AXI-Lite Slave cells (Custom AXI4-Lite RTL + Xilinx Catalog IP)
   const getAxiSlaveIntf = (node: SchematicNode): string | null => {
     const inst = sanitizeId(node.instanceName || node.label);
     if (hasCustomRtlAxiLite(node.type)) {
@@ -443,6 +1387,9 @@ export function generateVivadoTcl(
         return `${inst}/S_AXI_LITE`;
       case 'xadc_wiz':
         return `${inst}/s_axi_lite`;
+      case 'i2s_rx':
+      case 'i2s_tx':
+        return `${inst}/S_AXI_CTRL`;
       case 'axi_iic':
       case 'axi_qspi':
       case 'axi_uartlite':
@@ -453,7 +1400,7 @@ export function generateVivadoTcl(
     }
   };
 
-  const axiSlaveCells = plNodes
+  const axiSlaveCells = instantiatedPlNodes
     .map((n) => ({ node: n, intf: getAxiSlaveIntf(n), inst: sanitizeId(n.instanceName || n.label) }))
     .filter((x): x is { node: SchematicNode; intf: string; inst: string } => Boolean(x.intf));
 
@@ -465,43 +1412,71 @@ export function generateVivadoTcl(
       `    set target_pin [get_bd_intf_pins -quiet $preferred_pin]`,
       `    if {$target_pin eq ""} { set target_pin [get_bd_intf_pins -quiet "$cell_inst/S_AXI_LITE"] }`,
       `    if {$target_pin eq ""} { set target_pin [get_bd_intf_pins -quiet "$cell_inst/s_axi_lite"] }`,
+      `    if {$target_pin eq ""} { set target_pin [get_bd_intf_pins -quiet "$cell_inst/S_AXI_CTRL"] }`,
       `    if {$target_pin eq ""} { set target_pin [get_bd_intf_pins -quiet "$cell_inst/S_AXI"] }`,
       `    if {$target_pin ne ""} { connect_bd_intf_net [get_bd_intf_pins $m_axi] $target_pin }`,
       `}`,
       `connect_bd_net [get_bd_pins processing_system7_0/FCLK_CLK0] [get_bd_pins ps7_0_axi_periph/ACLK]`,
       `connect_bd_net [get_bd_pins processing_system7_0/FCLK_CLK0] [get_bd_pins ps7_0_axi_periph/S00_ACLK]`,
-      `connect_bd_net [get_bd_pins rst_ps7_0_${clkMhz}M/interconnect_aresetn] [get_bd_pins ps7_0_axi_periph/ARESETN]`,
-      `connect_bd_net [get_bd_pins rst_ps7_0_${clkMhz}M/peripheral_aresetn] [get_bd_pins ps7_0_axi_periph/S00_ARESETN]`,
+      `connect_bd_net [get_bd_pins rst_ps7_0_${ps7FclkMhz}M/interconnect_aresetn] [get_bd_pins ps7_0_axi_periph/ARESETN]`,
+      `connect_bd_net [get_bd_pins rst_ps7_0_${ps7FclkMhz}M/peripheral_aresetn] [get_bd_pins ps7_0_axi_periph/S00_ARESETN]`,
       `connect_bd_intf_net [get_bd_intf_pins processing_system7_0/M_AXI_GP0] [get_bd_intf_pins ps7_0_axi_periph/S00_AXI]`
     );
     axiSlaveCells.forEach((cell, idx) => {
       const mIdx = String(idx).padStart(2, '0');
+      const slaveDom =
+        cell.node.type === 'i2s_rx' || cell.node.type === 'i2s_tx'
+          ? fclkDomain
+          : cellDomainById.get(cell.node.id) || fclkDomain;
       gp0InterconnectLines.push(
-        `connect_bd_net [get_bd_pins processing_system7_0/FCLK_CLK0] [get_bd_pins ps7_0_axi_periph/M${mIdx}_ACLK]`,
-        `connect_bd_net [get_bd_pins rst_ps7_0_${clkMhz}M/peripheral_aresetn] [get_bd_pins ps7_0_axi_periph/M${mIdx}_ARESETN]`,
+        `connect_bd_net [get_bd_pins ${slaveDom.clkNet}] [get_bd_pins ps7_0_axi_periph/M${mIdx}_ACLK]`,
+        `connect_bd_net [get_bd_pins ${slaveDom.rstNet}] [get_bd_pins ps7_0_axi_periph/M${mIdx}_ARESETN]`,
         `connect_pl_axi_slave "ps7_0_axi_periph/M${mIdx}_AXI" "${cell.inst}" "${cell.intf}"`
       );
     });
   }
 
-  // Wire single or multiple HP0 DMA masters safely
+  // Wire single or multiple HP0 DMA/VDMA masters safely
   if (hp0Masters.length === 1) {
-    dynamicWireLines.push(
-      `connect_bd_intf_net [get_bd_intf_pins ${hp0Masters[0]}] [get_bd_intf_pins processing_system7_0/S_AXI_HP0]`
+    const ownerNode = instantiatedPlNodes.find(
+      (n) => hp0Masters[0].startsWith(`${sanitizeId(n.instanceName || n.label)}/`)
     );
+    const ownerDom = (ownerNode && cellDomainById.get(ownerNode.id)) || fclkDomain;
+    if (ownerDom.clkNet === fclkDomain.clkNet) {
+      dynamicWireLines.push(
+        `connect_bd_intf_net [get_bd_intf_pins ${hp0Masters[0]}] [get_bd_intf_pins processing_system7_0/S_AXI_HP0]`
+      );
+    } else {
+      dynamicWireLines.push(
+        `create_bd_cell -type ip -vlnv xilinx.com:ip:axi_interconnect:2.1 axi_mem_intercon`,
+        `set_property -dict [list CONFIG.NUM_SI {1} CONFIG.NUM_MI {1}] [get_bd_cells axi_mem_intercon]`,
+        `connect_bd_net [get_bd_pins processing_system7_0/FCLK_CLK0] [get_bd_pins axi_mem_intercon/ACLK]`,
+        `connect_bd_net [get_bd_pins processing_system7_0/FCLK_CLK0] [get_bd_pins axi_mem_intercon/M00_ACLK]`,
+        `connect_bd_net [get_bd_pins ${ownerDom.clkNet}] [get_bd_pins axi_mem_intercon/S00_ACLK]`,
+        `connect_bd_net [get_bd_pins rst_ps7_0_${ps7FclkMhz}M/interconnect_aresetn] [get_bd_pins axi_mem_intercon/ARESETN]`,
+        `connect_bd_net [get_bd_pins rst_ps7_0_${ps7FclkMhz}M/peripheral_aresetn] [get_bd_pins axi_mem_intercon/M00_ARESETN]`,
+        `connect_bd_net [get_bd_pins ${ownerDom.rstNet}] [get_bd_pins axi_mem_intercon/S00_ARESETN]`,
+        `connect_bd_intf_net [get_bd_intf_pins ${hp0Masters[0]}] [get_bd_intf_pins axi_mem_intercon/S00_AXI]`,
+        `connect_bd_intf_net [get_bd_intf_pins axi_mem_intercon/M00_AXI] [get_bd_intf_pins processing_system7_0/S_AXI_HP0]`
+      );
+    }
   } else if (hp0Masters.length > 1) {
     dynamicWireLines.push(
       `create_bd_cell -type ip -vlnv xilinx.com:ip:axi_interconnect:2.1 axi_mem_intercon`,
       `set_property -dict [list CONFIG.NUM_SI {${hp0Masters.length}} CONFIG.NUM_MI {1}] [get_bd_cells axi_mem_intercon]`,
       `connect_bd_net [get_bd_pins processing_system7_0/FCLK_CLK0] [get_bd_pins axi_mem_intercon/ACLK]`,
       `connect_bd_net [get_bd_pins processing_system7_0/FCLK_CLK0] [get_bd_pins axi_mem_intercon/M00_ACLK]`,
-      `connect_bd_net [get_bd_pins rst_ps7_0_${clkMhz}M/interconnect_aresetn] [get_bd_pins axi_mem_intercon/ARESETN]`,
-      `connect_bd_net [get_bd_pins rst_ps7_0_${clkMhz}M/peripheral_aresetn] [get_bd_pins axi_mem_intercon/M00_ARESETN]`,
+      `connect_bd_net [get_bd_pins rst_ps7_0_${ps7FclkMhz}M/interconnect_aresetn] [get_bd_pins axi_mem_intercon/ARESETN]`,
+      `connect_bd_net [get_bd_pins rst_ps7_0_${ps7FclkMhz}M/peripheral_aresetn] [get_bd_pins axi_mem_intercon/M00_ARESETN]`,
       ...hp0Masters.flatMap((mPath, i) => {
         const sIdx = String(i).padStart(2, '0');
+        const ownerNode = instantiatedPlNodes.find((n) =>
+          mPath.startsWith(`${sanitizeId(n.instanceName || n.label)}/`)
+        );
+        const ownerDom = (ownerNode && cellDomainById.get(ownerNode.id)) || fclkDomain;
         return [
-          `connect_bd_net [get_bd_pins processing_system7_0/FCLK_CLK0] [get_bd_pins axi_mem_intercon/S${sIdx}_ACLK]`,
-          `connect_bd_net [get_bd_pins rst_ps7_0_${clkMhz}M/peripheral_aresetn] [get_bd_pins axi_mem_intercon/S${sIdx}_ARESETN]`,
+          `connect_bd_net [get_bd_pins ${ownerDom.clkNet}] [get_bd_pins axi_mem_intercon/S${sIdx}_ACLK]`,
+          `connect_bd_net [get_bd_pins ${ownerDom.rstNet}] [get_bd_pins axi_mem_intercon/S${sIdx}_ARESETN]`,
           `connect_bd_intf_net [get_bd_intf_pins ${mPath}] [get_bd_intf_pins axi_mem_intercon/S${sIdx}_AXI]`,
         ];
       }),
@@ -523,94 +1498,19 @@ export function generateVivadoTcl(
     );
   }
 
-  // External BD ports matching ebaz4205.xdc constraints + wiring to RTL / IP pins
-  const extPortLines: string[] = [];
-  const emittedPorts = new Set<string>();
-  const adcNode = plNodes.find((n) => n.type === 'adc_capture');
-  const adcInst = adcNode ? sanitizeId(adcNode.instanceName || adcNode.label) : '';
-  const pwmNode = plNodes.find((n) => n.type === 'axi_pwm');
-  const pwmInst = pwmNode ? sanitizeId(pwmNode.instanceName || pwmNode.label) : '';
-  const clkInst = clkNode ? sanitizeId(clkNode.instanceName || clkNode.label) : '';
-  let clkInputWired = false;
-
-  for (const pin of pins) {
-    if (pin.headerGroup === 'SD' || pin.headerGroup === 'EMIO_ETH') continue;
-    const portName = sanitizeId(pin.signalName).toLowerCase();
-    if (emittedPorts.has(portName)) continue;
-    emittedPorts.add(portName);
-    const dir = pin.direction === 'in' ? 'I' : pin.direction === 'inout' ? 'IO' : 'O';
-    const isClkPort = pin.ebazPin === 'N18';
-    extPortLines.push(`create_bd_port -dir ${dir}${isClkPort ? ' -type clk' : ''} ${portName}`);
-
-    if (isClkPort && clkInst && !clkInputWired) {
-      clkInputWired = true;
-      extPortLines.push(`connect_bd_net [get_bd_ports ${portName}] [get_bd_pins ${clkInst}/BUFG_I]`);
-    } else if (adcInst && (pin.ebazPin === 'F19' || /_p$/i.test(portName))) {
-      extPortLines.push(`connect_bd_net [get_bd_ports ${portName}] [get_bd_pins ${adcInst}/lvds_in_p]`);
-    } else if (adcInst && (pin.ebazPin === 'F20' || /_n$/i.test(portName))) {
-      extPortLines.push(`connect_bd_net [get_bd_ports ${portName}] [get_bd_pins ${adcInst}/lvds_in_n]`);
-    }
-  }
-
-  if (clkInst && !clkInputWired) {
-    extPortLines.push(
-      `create_bd_port -dir I -type clk pl_clk_n18`,
-      `connect_bd_net [get_bd_ports pl_clk_n18] [get_bd_pins ${clkInst}/BUFG_I]`
-    );
-  }
-
-  if (pwmInst) {
-    extPortLines.push(
-      `create_bd_port -dir O -from 5 -to 0 pwm_out`,
-      `connect_bd_net [get_bd_ports pwm_out] [get_bd_pins ${pwmInst}/pwm_out]`
-    );
-  }
-  for (const pNode of plNodes) {
-    const pInst = sanitizeId(pNode.instanceName || pNode.label);
-    if (pNode.type === 'axi_iic') {
-      extPortLines.push(`make_bd_intf_pins_external [get_bd_intf_pins ${pInst}/IIC]`);
-    } else if (pNode.type === 'axi_qspi') {
-      extPortLines.push(`make_bd_intf_pins_external [get_bd_intf_pins ${pInst}/SPI_0]`);
-    } else if (pNode.type === 'axi_uartlite') {
-      extPortLines.push(`make_bd_intf_pins_external [get_bd_intf_pins ${pInst}/UART]`);
-    } else if (pNode.type === 'gpio_pin') {
-      extPortLines.push(`make_bd_intf_pins_external [get_bd_intf_pins ${pInst}/GPIO]`);
-    }
-  }
-
-  if (hasEmioGmii) {
-    const gmiiInst = sanitizeId(
-      plNodes.find((n) => n.type === 'emio_gmii')?.instanceName || 'EBAZ_EMIO_GMII_1'
-    );
-    extPortLines.push(
-      `# Wire PS7 ENET0 EMIO GMII to EBAZ4205 IP101GA PHY bridge (${gmiiInst})`,
-      `connect_bd_net [get_bd_pins processing_system7_0/ENET0_GMII_TX_EN] [get_bd_pins ${gmiiInst}/enet0_gmii_tx_en]`,
-      `connect_bd_net [get_bd_pins processing_system7_0/ENET0_GMII_TXD] [get_bd_pins ${gmiiInst}/enet0_gmii_txd]`,
-      `connect_bd_net [get_bd_pins processing_system7_0/ENET0_GMII_TX_CLK] [get_bd_pins ${gmiiInst}/enet0_gmii_tx_clk]`,
-      `connect_bd_net [get_bd_pins processing_system7_0/ENET0_GMII_RX_CLK] [get_bd_pins ${gmiiInst}/enet0_gmii_rx_clk]`,
-      `connect_bd_net [get_bd_pins processing_system7_0/ENET0_GMII_RX_DV] [get_bd_pins ${gmiiInst}/enet0_gmii_rx_dv]`,
-      `connect_bd_net [get_bd_pins processing_system7_0/ENET0_GMII_RXD] [get_bd_pins ${gmiiInst}/enet0_gmii_rxd]`,
-      `create_bd_port -dir I phy_tx_clk`,
-      `create_bd_port -dir I phy_rx_clk`,
-      `create_bd_port -dir I phy_rx_dv`,
-      `create_bd_port -dir I -from 3 -to 0 phy_rxd`,
-      `create_bd_port -dir O phy_tx_en`,
-      `create_bd_port -dir O -from 3 -to 0 phy_txd`,
-      `connect_bd_net [get_bd_ports phy_tx_clk] [get_bd_pins ${gmiiInst}/phy_tx_clk]`,
-      `connect_bd_net [get_bd_ports phy_rx_clk] [get_bd_pins ${gmiiInst}/phy_rx_clk]`,
-      `connect_bd_net [get_bd_ports phy_rx_dv] [get_bd_pins ${gmiiInst}/phy_rx_dv]`,
-      `connect_bd_net [get_bd_ports phy_rxd] [get_bd_pins ${gmiiInst}/phy_rxd]`,
-      `connect_bd_net [get_bd_ports phy_tx_en] [get_bd_pins ${gmiiInst}/phy_tx_en]`,
-      `connect_bd_net [get_bd_ports phy_txd] [get_bd_pins ${gmiiInst}/phy_txd]`,
-      `make_bd_intf_pins_external [get_bd_intf_pins processing_system7_0/MDIO_ETHERNET_0]`
-    );
-  }
-
+  // Dynamic AXI address assignments (set 4K range for custom RTL so 16K-spaced blocks never overlap)
+  const usedOffsets = new Set<string>();
   const addressAssignments = axiSlaveCells
     .filter((c) => Boolean(c.node.config?.baseAddress))
     .map((c) => {
-      const inst = sanitizeId(c.node.instanceName || c.node.label);
-      return `catch { set_property offset ${c.node.config.baseAddress} [get_bd_addr_segs {processing_system7_0/Data/SEG_${inst}_Reg}] }`;
+      const addr = String(c.node.config.baseAddress);
+      if (usedOffsets.has(addr)) return `# Skipping duplicate offset ${addr} for ${c.inst} (auto-assigned)`;
+      usedOffsets.add(addr);
+      const isCustom = hasCustomRtlAxiLite(c.node.type);
+      return `foreach seg [get_bd_addr_segs -of_objects [get_bd_addr_spaces processing_system7_0/Data] "*${c.inst}*"] {
+    ${isCustom ? 'catch { set_property range 4K $seg }' : ''}
+    catch { set_property offset ${addr} $seg }
+}`;
     })
     .join('\n');
 
@@ -631,13 +1531,27 @@ ${rtlAddCommands}
 
 create_bd_design "design_1"
 
-# 1. Zynq-7000 Processing System (EBAZ4205 DDR3 + MIO + EMIO Ethernet)
+proc safe_connect_net {src_pin dst_pin} {
+    set s [get_bd_pins -quiet $src_pin]
+    set d [get_bd_pins -quiet $dst_pin]
+    if {$s ne "" && $d ne ""} {
+        connect_bd_net $s $d
+    }
+}
+
+# 1. Zynq-7000 Processing System (EBAZ4205 16-bit DDR3 256MB + 33.333MHz PS_CLK + MIO + EMIO)
 create_bd_cell -type ip -vlnv xilinx.com:ip:processing_system7:5.5 processing_system7_0
 set_property -dict [list \\
-  CONFIG.PCW_FPGA0_PERIPHERAL_FREQMHZ {${Math.round(plFreqHz / 1_000_000)}} \\
+  CONFIG.PCW_CRYSTAL_PERIPHERAL_FREQMHZ {33.333333} \\
+  CONFIG.PCW_PRESET_BANK0_VOLTAGE {LVCMOS 3.3V} \\
+  CONFIG.PCW_PRESET_BANK1_VOLTAGE {LVCMOS 3.3V} \\
+  CONFIG.PCW_EN_CLK0_PORT {1} \\
+  CONFIG.PCW_EN_RST0_PORT {1} \\
+  CONFIG.PCW_FPGA_FCLK0_ENABLE {1} \\
+  CONFIG.PCW_FPGA0_PERIPHERAL_FREQMHZ {${ps7FclkMhz}} \\
   CONFIG.PCW_USE_S_AXI_HP0 {${hasHpDma ? 1 : 0}} \\
-  CONFIG.PCW_USE_FABRIC_INTERRUPT {1} \\
-  CONFIG.PCW_IRQ_F2P_INTR {1} \\
+  CONFIG.PCW_USE_FABRIC_INTERRUPT {${irqSources.length > 0 ? 1 : 0}} \\
+  CONFIG.PCW_IRQ_F2P_INTR {${irqSources.length > 0 ? 1 : 0}} \\
   CONFIG.PCW_EN_ENET0 {1} \\
   CONFIG.PCW_ENET0_PERIPHERAL_ENABLE {1} \\
   CONFIG.PCW_ENET0_ENET0_IO {EMIO} \\
@@ -647,11 +1561,14 @@ set_property -dict [list \\
   CONFIG.PCW_I2C0_I2C0_IO {MIO 26 .. 27} \\
   CONFIG.PCW_UART1_PERIPHERAL_ENABLE {1} \\
   CONFIG.PCW_UART1_UART1_IO {MIO 24 .. 25} \\
+  CONFIG.PCW_UIPARAM_DDR_ENABLE {1} \\
   CONFIG.PCW_UIPARAM_DDR_PARTNO {MT41K128M16JT-125} \\
+  CONFIG.PCW_UIPARAM_DDR_BUS_WIDTH {16 Bit} \\
+  CONFIG.PCW_UIPARAM_DDR_DRAM_WIDTH {16 Bits} \\
 ] [get_bd_cells processing_system7_0]
 
 # 2. AXI Interconnect & Processor System Reset
-create_bd_cell -type ip -vlnv xilinx.com:ip:proc_sys_reset:5.0 rst_ps7_0_${clkMhz}M
+create_bd_cell -type ip -vlnv xilinx.com:ip:proc_sys_reset:5.0 rst_ps7_0_${ps7FclkMhz}M
 ${
   axiSlaveCells.length > 0
     ? `create_bd_cell -type ip -vlnv xilinx.com:ip:axi_interconnect:2.1 ps7_0_axi_periph
@@ -659,8 +1576,9 @@ set_property -dict [list CONFIG.NUM_SI {1} CONFIG.NUM_MI {${axiSlaveCells.length
     : `# No AXI-Lite slaves present; ps7_0_axi_periph omitted`
 }
 
-# 3. PL Bitstream IP Blocks & Custom Verilog RTL Modules (${plNodes.length} PL cells)
+# 3. PL Bitstream IP Blocks & Custom Verilog RTL Modules (${instantiatedPlNodes.length} PL cells)
 ${plIpTcl || '# No custom PL IP cells configured'}
+${extraResetCells.length > 0 ? '\n# Secondary PL Clock Domain Reset Synchronizers\n' + extraResetCells.join('\n') : ''}
 
 # 4. PS-Only Nodes (Implemented in FreeRTOS Firmware — 0 PL LUTs / Excluded from Bitstream)
 ${psSummaryComments}
@@ -668,14 +1586,14 @@ ${psSummaryComments}
 # 5. Clock, Reset, AXI GP0/HP0 & Dynamic Schematic Net Wiring (${edges.length} schematic nets)
 connect_bd_net [get_bd_pins processing_system7_0/FCLK_CLK0] [get_bd_pins processing_system7_0/M_AXI_GP0_ACLK]
 ${hasHpDma ? 'connect_bd_net [get_bd_pins processing_system7_0/FCLK_CLK0] [get_bd_pins processing_system7_0/S_AXI_HP0_ACLK]' : '# S_AXI_HP0 idle (no PL DMA engine active)'}
-connect_bd_net [get_bd_pins processing_system7_0/FCLK_CLK0] [get_bd_pins rst_ps7_0_${clkMhz}M/slowest_sync_clk]
-connect_bd_net [get_bd_pins processing_system7_0/FCLK_RESET0_N] [get_bd_pins rst_ps7_0_${clkMhz}M/ext_reset_in]
+connect_bd_net [get_bd_pins processing_system7_0/FCLK_CLK0] [get_bd_pins rst_ps7_0_${ps7FclkMhz}M/slowest_sync_clk]
+connect_bd_net [get_bd_pins processing_system7_0/FCLK_RESET0_N] [get_bd_pins rst_ps7_0_${ps7FclkMhz}M/ext_reset_in]
 ${clkResetLines.join('\n')}
 ${gp0InterconnectLines.join('\n')}
 ${dynamicWireLines.join('\n')}
 
-# 6. External Top-Level Ports for ebaz4205.xdc Pin Mapping
-${extPortLines.join('\n') || '# No external custom ports declared'}
+# 6. External Top-Level Ports (1-to-1 aligned with ebaz4205.xdc)
+${extPlan.tclLines.join('\n') || '# No external custom ports declared'}
 
 # 7. Memory-Mapped AXI Base Address Assignments (${axiSlaveCells.length} PL peripherals)
 assign_bd_address
@@ -719,74 +1637,9 @@ export function generateXdc(
   project: ProjectRecord,
   nodes: SchematicNode[] = []
 ): string {
-  const hasEmioGmii = nodes.some((n) => n.type === 'emio_gmii');
-  const lines: string[] = [
-    `# ==============================================================================`,
-    `# ZYNQ Programmable Studio — EBAZ4205 (XC7Z010-CLG400) Physical Pin Constraints`,
-    `# Project: ${project.name} | Clock: ${project.clockFreqMhz} MHz`,
-    `# ==============================================================================`,
-    ``,
-  ];
-
-  const hasClockNode = nodes.some((n) => n.type === 'clock_gen');
-  const explicitN18 = pins.find((p) => p.ebazPin === 'N18');
-  if (explicitN18) {
-    const portName = sanitizeId(explicitN18.signalName).toLowerCase();
-    const periodNs = (1000 / (project.clockFreqMhz || 50)).toFixed(3);
-    lines.push(
-      `# Onboard PL 50MHz Oscillator (N18)`,
-      `create_clock -period ${periodNs} -name pl_xtal_clk [get_ports {${portName}}]`,
-      ``
-    );
-  } else if (hasClockNode) {
-    const periodNs = (1000 / (project.clockFreqMhz || 50)).toFixed(3);
-    lines.push(
-      `# Onboard PL 50MHz Oscillator (N18 fallback for Clock_1/BUFG_I)`,
-      `set_property PACKAGE_PIN N18 [get_ports {pl_clk_n18}]`,
-      `set_property IOSTANDARD LVCMOS33 [get_ports {pl_clk_n18}]`,
-      `create_clock -period ${periodNs} -name pl_xtal_clk [get_ports {pl_clk_n18}]`,
-      ``
-    );
-  }
-
-  for (const pin of pins) {
-    if (pin.headerGroup === 'SD' || pin.headerGroup === 'EMIO_ETH') continue;
-    const portName = sanitizeId(pin.signalName).toLowerCase();
-    lines.push(
-      `# ${pin.headerGroup} (${pin.direction.toUpperCase()}) -> ${pin.signalName}`,
-      `set_property PACKAGE_PIN ${pin.ebazPin} [get_ports {${portName}}]`,
-      `set_property IOSTANDARD ${pin.ioStandard || 'LVCMOS33'} [get_ports {${portName}}]`,
-      ``
-    );
-  }
-
-  if (hasEmioGmii) {
-    lines.push(
-      `# EBAZ4205 Onboard IP101GA Ethernet PHY (ENET0 EMIO -> PL IO)`,
-      `set_property PACKAGE_PIN U14 [get_ports {phy_rx_clk}]`,
-      `set_property PACKAGE_PIN U15 [get_ports {phy_tx_clk}]`,
-      `set_property PACKAGE_PIN W16 [get_ports {phy_rx_dv}]`,
-      `set_property PACKAGE_PIN W19 [get_ports {phy_tx_en}]`,
-      `set_property PACKAGE_PIN Y16 [get_ports {phy_rxd[0]}]`,
-      `set_property PACKAGE_PIN V16 [get_ports {phy_rxd[1]}]`,
-      `set_property PACKAGE_PIN V17 [get_ports {phy_rxd[2]}]`,
-      `set_property PACKAGE_PIN Y17 [get_ports {phy_rxd[3]}]`,
-      `set_property PACKAGE_PIN W18 [get_ports {phy_txd[0]}]`,
-      `set_property PACKAGE_PIN Y18 [get_ports {phy_txd[1]}]`,
-      `set_property PACKAGE_PIN V18 [get_ports {phy_txd[2]}]`,
-      `set_property PACKAGE_PIN Y19 [get_ports {phy_txd[3]}]`,
-      `set_property PACKAGE_PIN W15 [get_ports {MDIO_ETHERNET_0_0_mdc}]`,
-      `set_property PACKAGE_PIN Y14 [get_ports {MDIO_ETHERNET_0_0_mdio_io}]`,
-      `set_property IOSTANDARD LVCMOS33 [get_ports {phy_* MDIO_ETHERNET_0_0_*}]`,
-      ``
-    );
-  }
-
-  if (pins.length === 0 && !hasEmioGmii) {
-    lines.push(`# No external PL pin mappings defined yet.`);
-  }
-
-  return lines.join('\n');
+  const ps7FclkMhz = Math.min(200, Math.max(10, Math.round(Number(project.clockFreqMhz) || 50)));
+  const extPlan = buildExternalPortAndXdcPlan(project, nodes, pins, ps7FclkMhz);
+  return extPlan.xdcLines.join('\n');
 }
 
 export function generateFreeRtosC(
@@ -805,7 +1658,7 @@ export function generateFreeRtosC(
   const clkNode = nodes.find((n) => n.type === 'clock_gen');
 
   const dmaBase = dmaNode?.config?.baseAddress || vdmaNode?.config?.baseAddress || '0x40400000';
-  const cmaBase = bufNode?.config?.baseAddress || fftNode?.config?.dmaHeap || '0x18000000';
+  const cmaBase = extractSafeCmaHex(bufNode?.config?.baseAddress || fftNode?.config?.dmaHeap, '0x08000000');
   const rawFftSize = Number(fftNode?.config?.fftSize || 1024);
   const fftSize = [256, 512, 1024, 2048, 4096, 8192].reduce((a, b) =>
     Math.abs(b - rawFftSize) < Math.abs(a - rawFftSize) ? b : a
@@ -840,43 +1693,8 @@ export function generateFreeRtosC(
     .map((p) => `${p.ebazPin} (${p.signalName}, ${p.ioStandard})`)
     .join(', ');
 
-  return `// ${project.name}.c — Self-Contained FreeRTOS Firmware for EBAZ4205 (Zynq-7010)
-// Active Pins: ${activePinsComment || 'Default MIO/PL_XTAL'}
-// Architecture: ${plNodes.length} PL Bitstream IP/RTL blocks (with Vitis C Drivers) | ${psNodes.length} PS Cortex-A9 Tasks
-/*
-${psTaskComments || ' *   [PS FreeRTOS] Default Cortex-A9 Scheduler'}
- */
-#include <math.h>
-#include <stdint.h>
-#include <string.h>
-#include "FreeRTOS.h"
-#include "task.h"
-#include "xparameters.h"
-#include "xil_cache.h"
-#include "xil_io.h"
-#include "xil_mmu.h"
-#include "xscugic.h"
-${driverIncludes.join('\n')}
-
-#define DMA_BASE_ADDR              ${dmaBase}U
-#define CMA_MEM_BASE               ${cmaBase}U
-#define DMA_BUF_BYTES              ${bufferSize}U
-#define DMA_BURST_LEN              ${burstLen}
-#define FIR_NUM_TAPS               ${firTaps}
-#define FFT_SIZE                   ${fftSize}
-#define PL_CLOCK_MHZ               ${clkMhz}
-${plBaseDefines}
-
-#ifndef M_PI
-#define M_PI 3.14159265358979323846f
-#endif
-
-TaskHandle_t xMainWorkerHandle = NULL;
-volatile uint32_t ulIrqCount = 0;
-XScuGic xIntcInst;
-${driverDecls.join('\n')}
-
-/* Self-contained Radix-2 Cooley-Tukey Complex FFT (compiled with Cortex-A9 NEON FPU) */
+  const fftHelperBlock = fftNode
+    ? `/* Self-contained Radix-2 Cooley-Tukey Complex FFT (compiled with Cortex-A9 NEON FPU) */
 static void vRadix2ComplexFftMag(const int16_t *iq_src, float *mag_out, uint32_t n) {
     static float re[FFT_SIZE];
     static float im[FFT_SIZE];
@@ -919,12 +1737,52 @@ static void vRadix2ComplexFftMag(const int16_t *iq_src, float *mag_out, uint32_t
         mag_out[i] = sqrtf(re[i] * re[i] + im[i] * im[i]);
     }
 }
+`
+    : '';
 
+  return `// ${project.name}.c — Self-Contained FreeRTOS Firmware for EBAZ4205 (Zynq-7010, 256MB DDR3)
+// Active Pins: ${activePinsComment || 'Default MIO/PL_XTAL'}
+// Architecture: ${plNodes.length} PL Bitstream IP/RTL blocks (with Vitis C Drivers) | ${psNodes.length} PS Cortex-A9 Tasks
+/*
+${psTaskComments || ' *   [PS FreeRTOS] Default Cortex-A9 Scheduler'}
+ */
+#include <math.h>
+#include <stdint.h>
+#include <string.h>
+#include "FreeRTOS.h"
+#include "task.h"
+#include "xparameters.h"
+#include "xil_cache.h"
+#include "xil_exception.h"
+#include "xil_io.h"
+#include "xil_mmu.h"
+${driverIncludes.join('\n')}
+
+#define DMA_BASE_ADDR              ${dmaBase}U
+#define CMA_MEM_BASE               ${cmaBase}U
+#define DMA_BUF_BYTES              ${bufferSize}U
+#define DMA_BURST_LEN              ${burstLen}
+#define FIR_NUM_TAPS               ${firTaps}
+#define FFT_SIZE                   ${fftSize}
+#define PL_CLOCK_MHZ               ${clkMhz}
+${plBaseDefines}
+
+#ifndef M_PI
+#define M_PI 3.14159265358979323846f
+#endif
+
+TaskHandle_t xMainWorkerHandle = NULL;
+volatile uint32_t ulIrqCount = 0;
+${driverDecls.join('\n')}
+
+${fftHelperBlock}
 void vPL_IRQ_F2P_Handler(void *CallbackRef) {
     BaseType_t xHigherPriorityTaskWoken = pdFALSE;
     (void)CallbackRef;
     ulIrqCount++;
-    vTaskNotifyGiveFromISR(xMainWorkerHandle, &xHigherPriorityTaskWoken);
+    if (xMainWorkerHandle != NULL) {
+        vTaskNotifyGiveFromISR(xMainWorkerHandle, &xHigherPriorityTaskWoken);
+    }
     portYIELD_FROM_ISR(xHigherPriorityTaskWoken);
 }
 
@@ -932,31 +1790,35 @@ void vZynqFlow_WorkerTask(void *pvParameters) {
     static float work_buf[FFT_SIZE];
     (void)pvParameters;
 
+    // Register PL->PS IRQ handler inside FreeRTOS task context so vTaskStartScheduler()
+    // GIC setup does not overwrite our IRQ_F2P handler registration.
+#ifdef XPS_FPGA0_INT_ID
+    xPortInstallInterruptHandler(XPS_FPGA0_INT_ID, (Xil_ExceptionHandler)vPL_IRQ_F2P_Handler, NULL);
+    vPortEnableInterrupt(XPS_FPGA0_INT_ID);
+#endif
+
     while (1) {
 ${plPollLines.join('\n')}
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(50));
         Xil_DCacheInvalidateRange(CMA_MEM_BASE, DMA_BUF_BYTES);
         ${
           fftNode
-            ? `vRadix2ComplexFftMag((const int16_t *)CMA_MEM_BASE, work_buf, FFT_SIZE);`
-            : `memcpy(work_buf, (const void *)CMA_MEM_BASE, (DMA_BUF_BYTES < sizeof(work_buf)) ? DMA_BUF_BYTES : sizeof(work_buf));`
+            ? `vRadix2ComplexFftMag((const int16_t *)(uintptr_t)CMA_MEM_BASE, work_buf, FFT_SIZE);`
+            : `memcpy(work_buf, (const void *)(uintptr_t)CMA_MEM_BASE, (DMA_BUF_BYTES < sizeof(work_buf)) ? DMA_BUF_BYTES : sizeof(work_buf));`
         }
 ${psStepLines.join('\n')}
     }
 }
 
 void vSetupHardware(void) {
-    Xil_SetTlbAttributes(CMA_MEM_BASE, 0x14de2); // Non-cacheable Shareable DDR3 CMA pool
-${plInitLines.join('\n')}
-${psInitLines.join('\n')}
-    {
-        XScuGic_Config *gicCfg = XScuGic_LookupConfig(XPAR_SCUGIC_SINGLE_DEVICE_ID);
-        if (gicCfg) {
-            XScuGic_CfgInitialize(&xIntcInst, gicCfg, gicCfg->CpuBaseAddress);
-            XScuGic_Connect(&xIntcInst, XPS_FPGA0_INT_ID, (Xil_ExceptionHandler)vPL_IRQ_F2P_Handler, NULL);
-            XScuGic_Enable(&xIntcInst, XPS_FPGA0_INT_ID);
+    // Mark full CMA buffer region inside 256MB DDR3 (0x08000000..0x0FFFFFFF) non-cacheable in MMU TLB
+    for (uint32_t off = 0U; off < DMA_BUF_BYTES; off += 0x00100000U) {
+        if ((CMA_MEM_BASE + off) < 0x10000000U) {
+            Xil_SetTlbAttributes(CMA_MEM_BASE + off, 0x14de2);
         }
     }
+${plInitLines.join('\n')}
+${psInitLines.join('\n')}
 }
 
 int main(void) {
@@ -1001,7 +1863,7 @@ platform create -name "ebaz4205_hw" -hw $xsa_abs -proc ps7_cortexa9_0 -os freert
 platform active "ebaz4205_hw"
 
 domain active "freertos10_xilinx_domain"
-${hasEth ? 'if {[catch {bsp setlib -name lwip220}]} { catch {bsp setlib -name lwip211} }' : '# lwIP omitted (no Ethernet node in schematic)'}
+${hasEth ? 'if {[catch {bsp setlib -name lwip220}]} { catch {bsp setlib -name lwip211} }\ncatch { bsp config api_mode SOCKET_API }' : '# lwIP omitted (no Ethernet node in schematic)'}
 ${hasSd ? 'catch { bsp setlib -name xilffs }' : '# xilffs omitted (no SD FatFs node in schematic)'}
 bsp config stdin "ps7_uart_1"
 bsp config stdout "ps7_uart_1"
@@ -1133,10 +1995,13 @@ if {$ps7_tcl ne ""} {
 }
 
 # 3. Reset Cortex-A9 Core 0, Download FreeRTOS ELF & Start Execution
-targets -set -nocase -filter {name =~ "*ARM*#0"}
+if {[catch {targets -set -nocase -filter {name =~ "*ARM*Cortex-A9*#0"}}]} {
+    targets -set -nocase -filter {name =~ "*ARM*#0"}
+}
 rst -processor
+after 100
 puts "Downloading FreeRTOS Firmware: ./build/ebaz_freertos.elf"
-dow ./build/ebaz_freertos.elf
+dow -force ./build/ebaz_freertos.elf
 con
 after 200
 disconnect

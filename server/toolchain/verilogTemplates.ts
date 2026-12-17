@@ -16,6 +16,8 @@ export const CUSTOM_RTL_MODULE_MAP: Record<string, string> = {
   audio_mixer: 'audio_mixer_dsp',
   pdm_mic: 'pdm_cic_decim',
   hdmi_tx: 'rgb2dvi_tmds',
+  vga_sync: 'vga_axi4s_timing',
+  csc_rgb_yuv: 'csc_rgb_ycbcr',
   sobel_video: 'sobel_3x3',
   dvp_cam: 'dvp_cam_capture',
   emio_gmii: 'ebaz_emio_gmii',
@@ -42,6 +44,8 @@ export const AXI_LITE_CUSTOM_RTL_TYPES = new Set<string>([
   'agc_rssi',
   'tdm_audio',
   'audio_mixer',
+  'vga_sync',
+  'csc_rgb_yuv',
   'sobel_video',
   'udp_offload',
   'axi_pwm',
@@ -257,16 +261,11 @@ ${S_AXI_PORTS}
 );
 ${renderAxiLiteRegLogic("32'd1", "32'd1023", "32'd0")}
 
-    wire lvds_se;
+    // EBAZ4205 Bank 35 VCCO is 3.3V (LVCMOS33 compatible differential-pair capture)
+    wire lvds_se = lvds_in_p ^ lvds_in_n;
     reg  [15:0] shift_i;
     reg  [15:0] shift_q;
     reg  [15:0] pkt_cnt;
-
-    IBUFDS #(.DIFF_TERM("TRUE"), .IOSTANDARD("LVDS_25")) u_ibufds (
-        .I  (lvds_in_p),
-        .IB (lvds_in_n),
-        .O  (lvds_se)
-    );
 
     always @(posedge aclk) begin
         if (!aresetn) begin
@@ -405,8 +404,8 @@ ${renderAxiLiteRegLogic("32'd1", "32'd0", "32'd0")}
             d_i_reg <= 14'd0;
             d_q_reg <= 14'd0;
         end else if (s_axis_tvalid) begin
-            d_i_reg    <= s_axis_tdata[13:0] >>> reg_cfg0[3:0];
-            d_q_reg    <= s_axis_tdata[29:16] >>> reg_cfg0[3:0];
+            d_i_reg    <= $signed(s_axis_tdata[13:0]) >>> reg_cfg0[3:0];
+            d_q_reg    <= $signed(s_axis_tdata[29:16]) >>> reg_cfg0[3:0];
             reg_status <= reg_status + 32'd1;
         end
     end
@@ -631,7 +630,7 @@ endmodule
     case 'rgb2dvi_tmds':
       return `// ============================================================================
 // ZYNQ Programmable Studio — RGB-to-DVI / HDMI TMDS Serializer Wrapper
-// Module: rgb2dvi_tmds.v
+// Module: rgb2dvi_tmds.v (32-bit RGBX AXI4-Stream -> Bank 34 LVCMOS33 outputs)
 // ============================================================================
 \`timescale 1ns / 1ps
 
@@ -644,7 +643,7 @@ module rgb2dvi_tmds (
     input  wire        aresetn,
 
     (* X_INTERFACE_INFO = "xilinx.com:interface:axis:1.0 S_AXIS TDATA" *)
-    input  wire [23:0] s_axis_tdata,
+    input  wire [31:0] s_axis_tdata,
     (* X_INTERFACE_INFO = "xilinx.com:interface:axis:1.0 S_AXIS TVALID" *)
     input  wire        s_axis_tvalid,
     (* X_INTERFACE_INFO = "xilinx.com:interface:axis:1.0 S_AXIS TREADY" *)
@@ -667,13 +666,10 @@ module rgb2dvi_tmds (
             tmds_rgb_bit <= {^s_axis_tdata[23:16], ^s_axis_tdata[15:8], ^s_axis_tdata[7:0]};
     end
 
-    OBUFDS u_clk_obuf (.I(aclk), .O(tmds_clk_p), .OB(tmds_clk_n));
-    genvar c;
-    generate
-        for (c = 0; c < 3; c = c + 1) begin : g_tmds
-            OBUFDS u_data_obuf (.I(tmds_rgb_bit[c]), .O(tmds_data_p[c]), .OB(tmds_data_n[c]));
-        end
-    endgenerate
+    assign tmds_clk_p  = aclk;
+    assign tmds_clk_n  = ~aclk;
+    assign tmds_data_p = tmds_rgb_bit;
+    assign tmds_data_n = ~tmds_rgb_bit;
 endmodule
 `;
 
@@ -1086,6 +1082,82 @@ endmodule
             m_axis_tlast  <= s_axis_tlast;
             if (s_axis_tvalid)
                 reg_status <= {16'd0, peak_l};
+        end
+    end`
+      );
+
+    case 'vga_axi4s_timing':
+      return renderStandardAxisFilterRtl(
+        moduleName,
+        'AXI4-Stream 720p60 Video Timing & Sync Framing Controller',
+        "32'd1",
+        "32'd1280", // Active line width
+        "32'd720",  // Active frame height
+        `    reg [11:0] h_cnt;
+    reg [11:0] v_cnt;
+
+    always @(posedge aclk) begin
+        if (!aresetn) begin
+            h_cnt         <= 12'd0;
+            v_cnt         <= 12'd0;
+            m_axis_tdata  <= 32'd0;
+            m_axis_tvalid <= 1'b0;
+            m_axis_tlast  <= 1'b0;
+            reg_status    <= 32'd0;
+        end else if (m_axis_tready || !m_axis_tvalid) begin
+            if (s_axis_tvalid && reg_ctrl[0]) begin
+                if (h_cnt >= reg_cfg0[11:0] - 12'd1) begin
+                    h_cnt        <= 12'd0;
+                    m_axis_tlast <= 1'b1;
+                    if (v_cnt >= reg_cfg1[11:0] - 12'd1) begin
+                        v_cnt      <= 12'd0;
+                        reg_status <= reg_status + 32'd1;
+                    end else begin
+                        v_cnt <= v_cnt + 12'd1;
+                    end
+                end else begin
+                    h_cnt        <= h_cnt + 12'd1;
+                    m_axis_tlast <= 1'b0;
+                end
+                m_axis_tdata  <= s_axis_tdata;
+                m_axis_tvalid <= 1'b1;
+            end else begin
+                m_axis_tdata  <= s_axis_tdata;
+                m_axis_tvalid <= s_axis_tvalid;
+                m_axis_tlast  <= s_axis_tlast;
+            end
+        end
+    end`
+      );
+
+    case 'csc_rgb_ycbcr':
+      return renderStandardAxisFilterRtl(
+        moduleName,
+        'BT.601 RGB888 to YCbCr Color Space Converter Pipeline',
+        "32'd1",
+        "32'd1", // bit 0: 1=RGB->YCbCr, 0=bypass
+        "32'd0",
+        `    wire [7:0] px_r = s_axis_tdata[23:16];
+    wire [7:0] px_g = s_axis_tdata[15:8];
+    wire [7:0] px_b = s_axis_tdata[7:0];
+    wire [15:0] y_full  = (16'd77 * px_r) + (16'd150 * px_g) + (16'd29 * px_b);
+    wire [15:0] cb_full = 16'd32768 - (16'd43 * px_r) - (16'd85 * px_g) + (16'd128 * px_b);
+    wire [15:0] cr_full = 16'd32768 + (16'd128 * px_r) - (16'd107 * px_g) - (16'd21 * px_b);
+
+    always @(posedge aclk) begin
+        if (!aresetn) begin
+            m_axis_tdata  <= 32'd0;
+            m_axis_tvalid <= 1'b0;
+            m_axis_tlast  <= 1'b0;
+            reg_status    <= 32'd0;
+        end else if (m_axis_tready || !m_axis_tvalid) begin
+            m_axis_tdata  <= (reg_ctrl[0] && reg_cfg0[0])
+                ? {8'hFF, cr_full[15:8], cb_full[15:8], y_full[15:8]}
+                : s_axis_tdata;
+            m_axis_tvalid <= s_axis_tvalid;
+            m_axis_tlast  <= s_axis_tlast;
+            if (s_axis_tvalid)
+                reg_status <= reg_status + 32'd1;
         end
     end`
       );

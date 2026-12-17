@@ -12,6 +12,20 @@ function sanitizeId(name: string): string {
   return name.replace(/[^a-zA-Z0-9_]/g, '_').replace(/^(\d)/, '_$1');
 }
 
+function extractHexAddr(raw: unknown, fallback = '0x08000000'): string {
+  if (typeof raw === 'string') {
+    const m = raw.match(/0x[0-9a-fA-F]+/);
+    if (m) {
+      const val = parseInt(m[0], 16);
+      // EBAZ4205 has 256MB DDR3 (0x00100000 .. 0x0FFFFFFF)
+      if (Number.isFinite(val) && val >= 0x00100000 && val <= 0x0f800000) {
+        return m[0];
+      }
+    }
+  }
+  return fallback;
+}
+
 interface GeneratedBlockDriver {
   headerFilename: string;
   sourceFilename: string;
@@ -203,7 +217,7 @@ void ${inst}_Step(void) {
 
 static float fPidIntegral = 0.0f;
 static float fPidPrevErr  = 0.0f;
-volatile float fPidCmdOut = 0.0f;
+static volatile float fPidCmdOut = 0.0f;
 
 int ${inst}_Init(void) {
     fPidIntegral = 0.0f;
@@ -253,21 +267,23 @@ void ${inst}_Step(void) {
 #include <math.h>
 
 static int16_t sPrevI = 0, sPrevQ = 0;
-volatile int16_t sDemodAudioSample = 0;
+static volatile int16_t sDemodAudioSample = 0;
 
 int ${inst}_Init(void) {
     sPrevI = 0;
     sPrevQ = 0;
+    sDemodAudioSample = 0;
     return 0;
 }
 
 void ${inst}_Step(void) {
-    const volatile int16_t *iq = (const volatile int16_t *)(uintptr_t)${node.config?.dmaHeap || '0x18000000'}U;
+    const volatile int16_t *iq = (const volatile int16_t *)(uintptr_t)${extractHexAddr(node.config?.dmaHeap, '0x08000000')}U;
     int16_t curI = iq[0], curQ = iq[1];
     int32_t cross = (int32_t)sPrevI * curQ - (int32_t)sPrevQ * curI;
     sPrevI = curI;
     sPrevQ = curQ;
     sDemodAudioSample = (int16_t)(cross >> 15);
+    (void)sDemodAudioSample;
 }
 `;
         break;
@@ -413,6 +429,32 @@ void ${inst}_Step(void);
           '0x4000U',
           '0x4000U',
           'AXI4-Lite 2nd-Order Biquad IIR Coefficient Driver'
+        );
+
+      case 'vga_sync':
+        return buildAxiLiteRtlDriver(
+          inst,
+          node,
+          'Active Line Width (Pixels)',
+          'Active Frame Height (Lines)',
+          `void     ${inst}_SetResolution(${inst}_Drv_t *Inst, uint16_t Width, uint16_t Height);\n`,
+          `\nvoid ${inst}_SetResolution(${inst}_Drv_t *Inst, uint16_t Width, uint16_t Height) {\n    ${inst}_Configure(Inst, (uint32_t)Width, (uint32_t)Height);\n}\n`,
+          '1280U',
+          '720U',
+          'AXI4-Lite Video Timing Resolution & Frame Counter Driver'
+        );
+
+      case 'csc_rgb_yuv':
+        return buildAxiLiteRtlDriver(
+          inst,
+          node,
+          'Conversion Mode (1=RGB->YCbCr, 0=Bypass)',
+          'Reserved',
+          `void     ${inst}_SetMode(${inst}_Drv_t *Inst, uint8_t EnableCsc);\n`,
+          `\nvoid ${inst}_SetMode(${inst}_Drv_t *Inst, uint8_t EnableCsc) {\n    ${inst}_Configure(Inst, EnableCsc ? 1U : 0U, 0U);\n}\n`,
+          '1U',
+          '0U',
+          'AXI4-Lite BT.601 RGB888 <-> YCbCr Color Space Converter Driver'
         );
 
       case 'sobel_video':
@@ -664,7 +706,7 @@ int32_t ${inst}_ReadTempMilliC(${inst}_Drv_t *Inst) {
         headerFilename: hFile,
         sourceFilename: cFile,
         driverSummary: 'Xilinx XIic PL Fast-Mode I2C Master Driver',
-        headerContent: `#ifndef DRV_${upper}_H\n#define DRV_${upper}_H\n#include "xiic.h"\n#include "xparameters.h"\ntypedef struct { XIic Iic; uint8_t Ready; } ${inst}_Drv_t;\nint ${inst}_Init(${inst}_Drv_t *Inst);\n#endif\n`,
+        headerContent: `#ifndef DRV_${upper}_H\n#define DRV_${upper}_H\n#include <stdint.h>\n#include "xiic.h"\n#include "xparameters.h"\ntypedef struct { XIic Iic; uint8_t Ready; } ${inst}_Drv_t;\nint ${inst}_Init(${inst}_Drv_t *Inst);\n#endif\n`,
         sourceContent: `#include "${hFile}"\nint ${inst}_Init(${inst}_Drv_t *Inst) {\n    if (!Inst) return -1;\n    Inst->Ready = 0U;\n#ifdef XPAR_IIC_0_DEVICE_ID\n    if (XIic_Initialize(&Inst->Iic, XPAR_IIC_0_DEVICE_ID) == XST_SUCCESS) { Inst->Ready = 1U; return 0; }\n#endif\n    return -1;\n}\n`,
         initCall: `${inst}_Init(&x${inst});`,
         pollCall: '',
@@ -675,7 +717,7 @@ int32_t ${inst}_ReadTempMilliC(${inst}_Drv_t *Inst) {
         headerFilename: hFile,
         sourceFilename: cFile,
         driverSummary: 'Xilinx XSpi PL Quad-SPI Master Driver',
-        headerContent: `#ifndef DRV_${upper}_H\n#define DRV_${upper}_H\n#include "xspi.h"\n#include "xparameters.h"\ntypedef struct { XSpi Spi; uint8_t Ready; } ${inst}_Drv_t;\nint ${inst}_Init(${inst}_Drv_t *Inst);\n#endif\n`,
+        headerContent: `#ifndef DRV_${upper}_H\n#define DRV_${upper}_H\n#include <stdint.h>\n#include "xspi.h"\n#include "xparameters.h"\ntypedef struct { XSpi Spi; uint8_t Ready; } ${inst}_Drv_t;\nint ${inst}_Init(${inst}_Drv_t *Inst);\n#endif\n`,
         sourceContent: `#include "${hFile}"\nint ${inst}_Init(${inst}_Drv_t *Inst) {\n    if (!Inst) return -1;\n    Inst->Ready = 0U;\n#ifdef XPAR_SPI_0_DEVICE_ID\n    if (XSpi_Initialize(&Inst->Spi, XPAR_SPI_0_DEVICE_ID) == XST_SUCCESS) { Inst->Ready = 1U; return 0; }\n#endif\n    return -1;\n}\n`,
         initCall: `${inst}_Init(&x${inst});`,
         pollCall: '',
@@ -686,7 +728,7 @@ int32_t ${inst}_ReadTempMilliC(${inst}_Drv_t *Inst) {
         headerFilename: hFile,
         sourceFilename: cFile,
         driverSummary: 'Xilinx XUartLite PL High-Speed UART Driver',
-        headerContent: `#ifndef DRV_${upper}_H\n#define DRV_${upper}_H\n#include "xuartlite.h"\n#include "xparameters.h"\ntypedef struct { XUartLite Uart; uint8_t Ready; } ${inst}_Drv_t;\nint ${inst}_Init(${inst}_Drv_t *Inst);\n#endif\n`,
+        headerContent: `#ifndef DRV_${upper}_H\n#define DRV_${upper}_H\n#include <stdint.h>\n#include "xuartlite.h"\n#include "xparameters.h"\ntypedef struct { XUartLite Uart; uint8_t Ready; } ${inst}_Drv_t;\nint ${inst}_Init(${inst}_Drv_t *Inst);\n#endif\n`,
         sourceContent: `#include "${hFile}"\nint ${inst}_Init(${inst}_Drv_t *Inst) {\n    if (!Inst) return -1;\n    Inst->Ready = 0U;\n#ifdef XPAR_UARTLITE_0_DEVICE_ID\n    if (XUartLite_Initialize(&Inst->Uart, XPAR_UARTLITE_0_DEVICE_ID) == XST_SUCCESS) { Inst->Ready = 1U; return 0; }\n#endif\n    return -1;\n}\n`,
         initCall: `${inst}_Init(&x${inst});`,
         pollCall: '',
@@ -701,6 +743,28 @@ int32_t ${inst}_ReadTempMilliC(${inst}_Drv_t *Inst) {
         sourceContent: `#include "${hFile}"\nint ${inst}_Init(${inst}_Drv_t *Inst) {\n    if (!Inst) return -1;\n    Inst->Ready = 0U;\n#ifdef XPAR_GPIO_0_DEVICE_ID\n    if (XGpio_Initialize(&Inst->Gpio, XPAR_GPIO_0_DEVICE_ID) == XST_SUCCESS) {\n        XGpio_SetDataDirection(&Inst->Gpio, 1U, 0x00U);\n        Inst->Ready = 1U;\n        return 0;\n    }\n#endif\n    return -1;\n}\nvoid ${inst}_Write(${inst}_Drv_t *Inst, uint32_t Mask) {\n    if (Inst && Inst->Ready) XGpio_DiscreteWrite(&Inst->Gpio, 1U, Mask);\n}\n`,
         initCall: `${inst}_Init(&x${inst});`,
         pollCall: `${inst}_Write(&x${inst}, (ulIrqCount & 0x1U));`,
+      };
+
+    case 'i2s_rx':
+      return {
+        headerFilename: hFile,
+        sourceFilename: cFile,
+        driverSummary: 'Xilinx i2s_receiver:1.0 Master Clock Divider & Stream Capture Driver',
+        headerContent: `#ifndef DRV_${upper}_H\n#define DRV_${upper}_H\n#include <stdint.h>\n#include "xil_io.h"\n#include "xparameters.h"\n#ifndef XPAR_${upper}_BASEADDR\n#define XPAR_${upper}_BASEADDR ${baseAddr}U\n#endif\ntypedef struct { uintptr_t BaseAddr; uint8_t Ready; } ${inst}_Drv_t;\nint ${inst}_Init(${inst}_Drv_t *Inst, uintptr_t BaseAddr);\n#endif\n`,
+        sourceContent: `#include "${hFile}"\nint ${inst}_Init(${inst}_Drv_t *Inst, uintptr_t BaseAddr) {\n    if (!Inst) return -1;\n    Inst->BaseAddr = BaseAddr ? BaseAddr : (uintptr_t)XPAR_${upper}_BASEADDR;\n    Xil_Out32(Inst->BaseAddr + 0x20U, 0x04U); /* MCLK/SCLK divider */\n    Xil_Out32(Inst->BaseAddr + 0x08U, 0x01U); /* Enable I2S RX core */\n    Inst->Ready = 1U;\n    return 0;\n}\n`,
+        initCall: `${inst}_Init(&x${inst}, XPAR_${upper}_BASEADDR);`,
+        pollCall: '',
+      };
+
+    case 'i2s_tx':
+      return {
+        headerFilename: hFile,
+        sourceFilename: cFile,
+        driverSummary: 'Xilinx i2s_transmitter:1.0 Master Clock Divider & Stream Playback Driver',
+        headerContent: `#ifndef DRV_${upper}_H\n#define DRV_${upper}_H\n#include <stdint.h>\n#include "xil_io.h"\n#include "xparameters.h"\n#ifndef XPAR_${upper}_BASEADDR\n#define XPAR_${upper}_BASEADDR ${baseAddr}U\n#endif\ntypedef struct { uintptr_t BaseAddr; uint8_t Ready; } ${inst}_Drv_t;\nint ${inst}_Init(${inst}_Drv_t *Inst, uintptr_t BaseAddr);\n#endif\n`,
+        sourceContent: `#include "${hFile}"\nint ${inst}_Init(${inst}_Drv_t *Inst, uintptr_t BaseAddr) {\n    if (!Inst) return -1;\n    Inst->BaseAddr = BaseAddr ? BaseAddr : (uintptr_t)XPAR_${upper}_BASEADDR;\n    Xil_Out32(Inst->BaseAddr + 0x20U, 0x04U); /* MCLK/SCLK divider */\n    Xil_Out32(Inst->BaseAddr + 0x08U, 0x01U); /* Enable I2S TX core */\n    Inst->Ready = 1U;\n    return 0;\n}\n`,
+        initCall: `${inst}_Init(&x${inst}, XPAR_${upper}_BASEADDR);`,
+        pollCall: '',
       };
 
     default: {
