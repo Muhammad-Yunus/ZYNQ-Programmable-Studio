@@ -1,0 +1,829 @@
+import { getNodeDomain } from '../../src/shared/blockTemplates';
+import type {
+  BlockImplementationBundle,
+  DriverSourceFile,
+  PinMapping,
+  ProjectRecord,
+  SchematicNode,
+} from '../../src/shared/types';
+import { getHardwareViewForNode, hasCustomRtlAxiLite } from './verilogTemplates';
+
+function sanitizeId(name: string): string {
+  return name.replace(/[^a-zA-Z0-9_]/g, '_').replace(/^(\d)/, '_$1');
+}
+
+interface GeneratedBlockDriver {
+  headerFilename: string;
+  sourceFilename: string;
+  driverSummary: string;
+  headerContent: string;
+  sourceContent: string;
+  initCall: string;
+  pollCall: string;
+}
+
+function buildAxiLiteRtlDriver(
+  inst: string,
+  node: SchematicNode,
+  cfg0Label: string,
+  cfg1Label: string,
+  extraMethodsHeader: string,
+  extraMethodsSource: string,
+  defaultCfg0Expr: string,
+  defaultCfg1Expr: string,
+  summary: string
+): GeneratedBlockDriver {
+  const upper = inst.toUpperCase();
+  const baseAddr = node.config?.baseAddress || '0x43C00000';
+  const slug = inst.toLowerCase();
+  const hFile = `drv_${slug}.h`;
+  const cFile = `drv_${slug}.c`;
+  const guard = `DRV_${upper}_H`;
+
+  const headerContent = `// ============================================================================
+// ZYNQ Programmable Studio — Vitis C Driver Header (${hFile})
+// PL Block: ${node.label} (${node.type}) | Base Address: ${baseAddr}
+// ============================================================================
+#ifndef ${guard}
+#define ${guard}
+
+#include <stdint.h>
+#include "xil_io.h"
+#include "xparameters.h"
+
+#ifndef XPAR_${upper}_BASEADDR
+#define XPAR_${upper}_BASEADDR ${baseAddr}U
+#endif
+
+#define ${upper}_REG_CTRL_OFFSET   0x00U
+#define ${upper}_REG_CFG0_OFFSET   0x04U /* ${cfg0Label} */
+#define ${upper}_REG_CFG1_OFFSET   0x08U /* ${cfg1Label} */
+#define ${upper}_REG_STATUS_OFFSET 0x0CU
+
+typedef struct {
+    uintptr_t BaseAddr;
+    uint32_t  LastStatus;
+    uint8_t   Enabled;
+} ${inst}_Drv_t;
+
+int      ${inst}_Init(${inst}_Drv_t *Inst, uintptr_t BaseAddr);
+void     ${inst}_SetEnable(${inst}_Drv_t *Inst, uint8_t Enable);
+void     ${inst}_Configure(${inst}_Drv_t *Inst, uint32_t Cfg0, uint32_t Cfg1);
+uint32_t ${inst}_ReadStatus(${inst}_Drv_t *Inst);
+${extraMethodsHeader}
+#endif /* ${guard} */
+`;
+
+  const sourceContent = `// ============================================================================
+// ZYNQ Programmable Studio — Vitis C Driver Source (${cFile})
+// Interacts with PL module rtl/${node.type} over AXI4-Lite (M_AXI_GP0)
+// ============================================================================
+#include "${hFile}"
+
+int ${inst}_Init(${inst}_Drv_t *Inst, uintptr_t BaseAddr) {
+    if (!Inst) return -1;
+    Inst->BaseAddr   = BaseAddr ? BaseAddr : (uintptr_t)XPAR_${upper}_BASEADDR;
+    Inst->Enabled    = 1U;
+    Inst->LastStatus = 0U;
+    Xil_Out32(Inst->BaseAddr + ${upper}_REG_CFG0_OFFSET, ${defaultCfg0Expr});
+    Xil_Out32(Inst->BaseAddr + ${upper}_REG_CFG1_OFFSET, ${defaultCfg1Expr});
+    Xil_Out32(Inst->BaseAddr + ${upper}_REG_CTRL_OFFSET, 0x00000001U);
+    return 0;
+}
+
+void ${inst}_SetEnable(${inst}_Drv_t *Inst, uint8_t Enable) {
+    if (!Inst || !Inst->BaseAddr) return;
+    Inst->Enabled = Enable ? 1U : 0U;
+    Xil_Out32(Inst->BaseAddr + ${upper}_REG_CTRL_OFFSET, Inst->Enabled ? 1U : 0U);
+}
+
+void ${inst}_Configure(${inst}_Drv_t *Inst, uint32_t Cfg0, uint32_t Cfg1) {
+    if (!Inst || !Inst->BaseAddr) return;
+    Xil_Out32(Inst->BaseAddr + ${upper}_REG_CFG0_OFFSET, Cfg0);
+    Xil_Out32(Inst->BaseAddr + ${upper}_REG_CFG1_OFFSET, Cfg1);
+}
+
+uint32_t ${inst}_ReadStatus(${inst}_Drv_t *Inst) {
+    if (!Inst || !Inst->BaseAddr) return 0U;
+    Inst->LastStatus = Xil_In32(Inst->BaseAddr + ${upper}_REG_STATUS_OFFSET);
+    return Inst->LastStatus;
+}
+${extraMethodsSource}`;
+
+  return {
+    headerFilename: hFile,
+    sourceFilename: cFile,
+    driverSummary: summary,
+    headerContent,
+    sourceContent,
+    initCall: `${inst}_Init(&x${inst}, XPAR_${upper}_BASEADDR);`,
+    pollCall: `${inst}_ReadStatus(&x${inst});`,
+  };
+}
+
+export function generateBlockDriver(node: SchematicNode): GeneratedBlockDriver {
+  const inst = sanitizeId(node.instanceName || node.label);
+  const upper = inst.toUpperCase();
+  const slug = inst.toLowerCase();
+  const hFile = `drv_${slug}.h`;
+  const cFile = `drv_${slug}.c`;
+  const domain = getNodeDomain(node);
+  const baseAddr = node.config?.baseAddress || '0x43C00000';
+
+  // ==================== PS BLOCKS (ARM Cortex-A9 FreeRTOS) ====================
+  if (domain === 'ps') {
+    const guard = `TASK_${upper}_H`;
+    let body = '';
+    let initCall = `${inst}_Init();`;
+    let pollCall = `${inst}_Step();`;
+    let summary = 'FreeRTOS Cortex-A9 Software Module';
+
+    switch (node.type) {
+      case 'ps_mio_i2c':
+        summary = 'Xilinx XIicPs MIO26/27 DS1307 RTC Driver';
+        body = `#include "${hFile}"
+#include "xiicps.h"
+
+static XIicPs xRtcI2c;
+static uint8_t ucRtcBuf[8];
+
+int ${inst}_Init(void) {
+#ifdef XPAR_XIICPS_0_DEVICE_ID
+    XIicPs_Config *cfg = XIicPs_LookupConfig(XPAR_XIICPS_0_DEVICE_ID);
+    if (!cfg) return -1;
+    if (XIicPs_CfgInitialize(&xRtcI2c, cfg, cfg->BaseAddress) != XST_SUCCESS) return -1;
+    XIicPs_SetSClk(&xRtcI2c, 100000U);
+#endif
+    return 0;
+}
+
+void ${inst}_Step(void) {
+#ifdef XPAR_XIICPS_0_DEVICE_ID
+    uint8_t regAddr = 0x00U;
+    XIicPs_MasterSendPolled(&xRtcI2c, &regAddr, 1, 0x68U);
+    while (XIicPs_BusIsBusy(&xRtcI2c)) {}
+    XIicPs_MasterRecvPolled(&xRtcI2c, ucRtcBuf, 7, 0x68U);
+#else
+    (void)ucRtcBuf;
+#endif
+}
+`;
+        break;
+
+      case 'ps_sd_fatfs':
+        summary = 'Xilinx xilffs SDIO0 (MIO40..45) FatFs Logger Driver';
+        body = `#include "${hFile}"
+#include "ff.h"
+
+static FATFS xSdFatFs;
+static uint8_t ucMounted = 0U;
+
+int ${inst}_Init(void) {
+    FRESULT res = f_mount(&xSdFatFs, "0:/", 1);
+    ucMounted = (res == FR_OK) ? 1U : 0U;
+    return ucMounted ? 0 : -1;
+}
+
+void ${inst}_Step(void) {
+    if (!ucMounted) return;
+    FIL fil;
+    UINT bw = 0U;
+    if (f_open(&fil, "0:/zynqlog.bin", FA_OPEN_APPEND | FA_WRITE) == FR_OK) {
+        const uint32_t marker = 0x5A594E51U;
+        f_write(&fil, &marker, sizeof(marker), &bw);
+        f_close(&fil);
+    }
+}
+`;
+        break;
+
+      case 'ps_pid_ctrl':
+        summary = 'FreeRTOS 20 kHz Fixed-Point / Float PID Control Loop';
+        body = `#include "${hFile}"
+
+static float fPidIntegral = 0.0f;
+static float fPidPrevErr  = 0.0f;
+volatile float fPidCmdOut = 0.0f;
+
+int ${inst}_Init(void) {
+    fPidIntegral = 0.0f;
+    fPidPrevErr  = 0.0f;
+    fPidCmdOut   = 0.0f;
+    return 0;
+}
+
+void ${inst}_Step(void) {
+    const float sp = 1.0f;
+    const float fb = fPidCmdOut * 0.85f;
+    const float err = sp - fb;
+    fPidIntegral += err * 0.00005f;
+    const float deriv = (err - fPidPrevErr) * 20000.0f;
+    fPidPrevErr = err;
+    fPidCmdOut = (1.25f * err) + (0.4f * fPidIntegral) + (0.001f * deriv);
+}
+`;
+        break;
+
+      case 'ps_kalman':
+        summary = 'ARM NEON 6-DOF Scalar/Vector Kalman State Estimator';
+        body = `#include "${hFile}"
+
+static float fStateX = 0.0f;
+static float fCovP   = 1.0f;
+
+int ${inst}_Init(void) {
+    fStateX = 0.0f;
+    fCovP   = 1.0f;
+    return 0;
+}
+
+void ${inst}_Step(void) {
+    const float Q = 0.01f, R = 0.1f;
+    const float predP = fCovP + Q;
+    const float K = predP / (predP + R);
+    fStateX = fStateX + K * (1.0f - fStateX);
+    fCovP = (1.0f - K) * predP;
+}
+`;
+        break;
+
+      case 'ps_sdr_task':
+        summary = 'FreeRTOS PS FM/SSB IQ Quadrature Demodulator Task';
+        body = `#include "${hFile}"
+#include <math.h>
+
+static int16_t sPrevI = 0, sPrevQ = 0;
+volatile int16_t sDemodAudioSample = 0;
+
+int ${inst}_Init(void) {
+    sPrevI = 0;
+    sPrevQ = 0;
+    return 0;
+}
+
+void ${inst}_Step(void) {
+    const volatile int16_t *iq = (const volatile int16_t *)(uintptr_t)${node.config?.dmaHeap || '0x18000000'}U;
+    int16_t curI = iq[0], curQ = iq[1];
+    int32_t cross = (int32_t)sPrevI * curQ - (int32_t)sPrevQ * curI;
+    sPrevI = curI;
+    sPrevQ = curQ;
+    sDemodAudioSample = (int16_t)(cross >> 15);
+}
+`;
+        break;
+
+      case 'ps_audio_codec':
+        summary = 'FreeRTOS PCM Audio Ring Buffer Controller';
+        body = `#include "${hFile}"
+
+static volatile uint32_t ulAudioRingHead = 0U;
+
+int ${inst}_Init(void) {
+    ulAudioRingHead = 0U;
+    return 0;
+}
+
+void ${inst}_Step(void) {
+    ulAudioRingHead = (ulAudioRingHead + 1U) & 0x1FFFU;
+}
+`;
+        break;
+
+      case 'ps_lwip':
+      case 'telemetry_sink':
+        summary = 'FreeRTOS UART1 / lwIP EMIO Ethernet Telemetry Reporter';
+        body = `#include "${hFile}"
+#include "xil_printf.h"
+
+extern volatile uint32_t ulIrqCount;
+
+int ${inst}_Init(void) {
+    xil_printf("[${inst}] FreeRTOS PS Telemetry active on UART1 (115200 8N1)\\r\\n");
+    return 0;
+}
+
+void ${inst}_Step(void) {
+    static uint32_t tickDiv = 0U;
+    if ((++tickDiv % 20U) == 0U) {
+        xil_printf("[TELEMETRY] irq=%lu beat=%lu\\r\\n", (unsigned long)ulIrqCount, (unsigned long)tickDiv);
+    }
+}
+`;
+        break;
+
+      default:
+        summary = `ARM Cortex-A9 FreeRTOS Software Module (${node.type})`;
+        body = `#include "${hFile}"
+
+int ${inst}_Init(void) { return 0; }
+void ${inst}_Step(void) {}
+`;
+        break;
+    }
+
+    const headerContent = `// ============================================================================
+// ZYNQ Programmable Studio — PS FreeRTOS Software Module (${hFile})
+// PS Block: ${node.label} (${node.type}) | 0 PL LUTs
+// ============================================================================
+#ifndef ${guard}
+#define ${guard}
+
+#include <stdint.h>
+
+int  ${inst}_Init(void);
+void ${inst}_Step(void);
+
+#endif /* ${guard} */
+`;
+
+    return {
+      headerFilename: hFile,
+      sourceFilename: cFile,
+      driverSummary: summary,
+      headerContent,
+      sourceContent: body,
+      initCall,
+      pollCall,
+    };
+  }
+
+  // ==================== CUSTOM AXI4-LITE PL RTL BLOCKS ====================
+  if (hasCustomRtlAxiLite(node.type)) {
+    switch (node.type) {
+      case 'sdr_ddc':
+        return buildAxiLiteRtlDriver(
+          inst,
+          node,
+          'NCO 32-bit Phase Tuning Word',
+          'CIC Decimation Factor',
+          `void     ${inst}_SetNcoWord(${inst}_Drv_t *Inst, uint32_t PhaseWord, uint16_t Decim);\n`,
+          `\nvoid ${inst}_SetNcoWord(${inst}_Drv_t *Inst, uint32_t PhaseWord, uint16_t Decim) {\n    ${inst}_Configure(Inst, PhaseWord, (uint32_t)Decim);\n}\n`,
+          '0x0C000000U',
+          '64U',
+          'AXI4-Lite SDR DDC Driver (NCO tuning + Decimation + Output Beat Telemetry)'
+        );
+
+      case 'sdr_duc':
+        return buildAxiLiteRtlDriver(
+          inst,
+          node,
+          'TX LO 32-bit Phase Word',
+          'Q15 Output RF Gain',
+          `void     ${inst}_SetTxFreq(${inst}_Drv_t *Inst, uint32_t LoPhaseWord, uint16_t GainQ15);\n`,
+          `\nvoid ${inst}_SetTxFreq(${inst}_Drv_t *Inst, uint32_t LoPhaseWord, uint16_t GainQ15) {\n    ${inst}_Configure(Inst, LoPhaseWord, (uint32_t)GainQ15);\n}\n`,
+          '0x14000000U',
+          '0x4000U',
+          'AXI4-Lite SDR DUC Driver (TX LO tuning + RF Gain)'
+        );
+
+      case 'agc_rssi':
+        return buildAxiLiteRtlDriver(
+          inst,
+          node,
+          'Target Envelope Setpoint',
+          'Reserved',
+          `uint32_t ${inst}_GetRssiLevel(${inst}_Drv_t *Inst);\n`,
+          `\nuint32_t ${inst}_GetRssiLevel(${inst}_Drv_t *Inst) {\n    return ${inst}_ReadStatus(Inst) & 0x00FFFFFFU;\n}\n`,
+          '0x2000U',
+          '0U',
+          'AXI4-Lite Digital AGC & Live RSSI Envelope Reader'
+        );
+
+      case 'math_gain':
+        return buildAxiLiteRtlDriver(
+          inst,
+          node,
+          'Q15 Scale Factor',
+          'Reserved',
+          `void     ${inst}_SetGainQ15(${inst}_Drv_t *Inst, int16_t GainQ15);\n`,
+          `\nvoid ${inst}_SetGainQ15(${inst}_Drv_t *Inst, int16_t GainQ15) {\n    ${inst}_Configure(Inst, (uint32_t)(uint16_t)GainQ15, 0U);\n}\n`,
+          '0x4000U',
+          '0U',
+          'AXI4-Lite Q15 Fixed-Point Programmable Gain Driver'
+        );
+
+      case 'iir_biquad':
+        return buildAxiLiteRtlDriver(
+          inst,
+          node,
+          'Feedforward b0 (Q15)',
+          'Feedback a1 (Q15)',
+          `void     ${inst}_SetCoeffs(${inst}_Drv_t *Inst, int16_t b0, int16_t a1);\n`,
+          `\nvoid ${inst}_SetCoeffs(${inst}_Drv_t *Inst, int16_t b0, int16_t a1) {\n    ${inst}_Configure(Inst, (uint32_t)(uint16_t)b0, (uint32_t)(uint16_t)a1);\n}\n`,
+          '0x4000U',
+          '0x4000U',
+          'AXI4-Lite 2nd-Order Biquad IIR Coefficient Driver'
+        );
+
+      case 'sobel_video':
+        return buildAxiLiteRtlDriver(
+          inst,
+          node,
+          'Edge Gradient Threshold (0..255)',
+          'Reserved',
+          `void     ${inst}_SetThreshold(${inst}_Drv_t *Inst, uint8_t Threshold);\n`,
+          `\nvoid ${inst}_SetThreshold(${inst}_Drv_t *Inst, uint8_t Threshold) {\n    ${inst}_Configure(Inst, (uint32_t)Threshold, 0U);\n}\n`,
+          '24U',
+          '0U',
+          'AXI4-Lite Sobel 3x3 Edge Threshold & Pixel Counter Driver'
+        );
+
+      case 'audio_mixer':
+        return buildAxiLiteRtlDriver(
+          inst,
+          node,
+          'Left Volume (Q15)',
+          'Right Volume (Q15)',
+          `void     ${inst}_SetStereoVolume(${inst}_Drv_t *Inst, uint16_t LeftQ15, uint16_t RightQ15);\n`,
+          `\nvoid ${inst}_SetStereoVolume(${inst}_Drv_t *Inst, uint16_t LeftQ15, uint16_t RightQ15) {\n    ${inst}_Configure(Inst, LeftQ15, RightQ15);\n}\n`,
+          '0x4000U',
+          '0x4000U',
+          'AXI4-Lite Stereo Audio Volume & Peak Meter Driver'
+        );
+
+      case 'axi_pwm':
+        return {
+          headerFilename: hFile,
+          sourceFilename: cFile,
+          driverSummary: 'AXI4-Lite 6-Channel PWM Duty & Period Driver',
+          headerContent: `#ifndef DRV_${upper}_H
+#define DRV_${upper}_H
+
+#include <stdint.h>
+#include "xil_io.h"
+#include "xparameters.h"
+
+#ifndef XPAR_${upper}_BASEADDR
+#define XPAR_${upper}_BASEADDR ${baseAddr}U
+#endif
+
+typedef struct {
+    uintptr_t BaseAddr;
+    uint16_t  PeriodCycles;
+} ${inst}_Drv_t;
+
+int  ${inst}_Init(${inst}_Drv_t *Inst, uintptr_t BaseAddr, uint16_t PeriodCycles);
+void ${inst}_SetDuty(${inst}_Drv_t *Inst, uint8_t Channel, uint16_t DutyTicks);
+uint32_t ${inst}_ReadStatus(${inst}_Drv_t *Inst);
+
+#endif
+`,
+          sourceContent: `#include "${hFile}"
+
+int ${inst}_Init(${inst}_Drv_t *Inst, uintptr_t BaseAddr, uint16_t PeriodCycles) {
+    if (!Inst) return -1;
+    Inst->BaseAddr     = BaseAddr ? BaseAddr : (uintptr_t)XPAR_${upper}_BASEADDR;
+    Inst->PeriodCycles = PeriodCycles ? PeriodCycles : 20000U;
+    Xil_Out32(Inst->BaseAddr + 0x18U, Inst->PeriodCycles);
+    for (uint32_t ch = 0; ch < 6U; ch++) {
+        Xil_Out32(Inst->BaseAddr + (ch * 4U), 1500U);
+    }
+    Xil_Out32(Inst->BaseAddr + 0x1CU, 1U);
+    return 0;
+}
+
+void ${inst}_SetDuty(${inst}_Drv_t *Inst, uint8_t Channel, uint16_t DutyTicks) {
+    if (!Inst || Channel >= 6U) return;
+    Xil_Out32(Inst->BaseAddr + ((uint32_t)Channel * 4U), DutyTicks);
+}
+
+uint32_t ${inst}_ReadStatus(${inst}_Drv_t *Inst) {
+    return Inst ? Xil_In32(Inst->BaseAddr + 0x1CU) : 0U;
+}
+`,
+          initCall: `${inst}_Init(&x${inst}, XPAR_${upper}_BASEADDR, 20000U);`,
+          pollCall: `${inst}_ReadStatus(&x${inst});`,
+        };
+
+      default:
+        return buildAxiLiteRtlDriver(
+          inst,
+          node,
+          'Primary Config Register (CFG0)',
+          'Secondary Config Register (CFG1)',
+          '',
+          '',
+          '1023U',
+          '0U',
+          `AXI4-Lite Control & Telemetry Driver for rtl/${node.type}`
+        );
+    }
+  }
+
+  // ==================== XILINX CATALOG IP PL BLOCKS ====================
+  switch (node.type) {
+    case 'dma_controller':
+      return {
+        headerFilename: hFile,
+        sourceFilename: cFile,
+        driverSummary: 'Xilinx XAxiDma S2MM Scatter-Gather / Simple Transfer Driver',
+        headerContent: `#ifndef DRV_${upper}_H
+#define DRV_${upper}_H
+
+#include <stdint.h>
+#include "xaxidma.h"
+#include "xil_cache.h"
+#include "xparameters.h"
+
+#ifndef XPAR_${upper}_BASEADDR
+#define XPAR_${upper}_BASEADDR ${baseAddr}U
+#endif
+
+typedef struct {
+    XAxiDma   DmaInst;
+    uintptr_t CmaDstAddr;
+    uint32_t  TransferBytes;
+    uint8_t   Ready;
+} ${inst}_Drv_t;
+
+int ${inst}_Init(${inst}_Drv_t *Inst, uintptr_t CmaDstAddr, uint32_t Bytes);
+int ${inst}_StartS2MM(${inst}_Drv_t *Inst);
+
+#endif
+`,
+        sourceContent: `#include "${hFile}"
+
+int ${inst}_Init(${inst}_Drv_t *Inst, uintptr_t CmaDstAddr, uint32_t Bytes) {
+    if (!Inst) return -1;
+    Inst->CmaDstAddr    = CmaDstAddr;
+    Inst->TransferBytes = Bytes ? Bytes : 65536U;
+    Inst->Ready         = 0U;
+#ifdef XPAR_AXIDMA_0_DEVICE_ID
+    XAxiDma_Config *cfg = XAxiDma_LookupConfig(XPAR_AXIDMA_0_DEVICE_ID);
+    if (cfg && XAxiDma_CfgInitialize(&Inst->DmaInst, cfg) == XST_SUCCESS) {
+        XAxiDma_IntrDisable(&Inst->DmaInst, XAXIDMA_IRQ_ALL_MASK, XAXIDMA_DMA_TO_DEVICE);
+        XAxiDma_IntrEnable(&Inst->DmaInst, XAXIDMA_IRQ_IOC_MASK, XAXIDMA_DEVICE_TO_DMA);
+        Inst->Ready = 1U;
+        return 0;
+    }
+#endif
+    return -1;
+}
+
+int ${inst}_StartS2MM(${inst}_Drv_t *Inst) {
+    if (!Inst || !Inst->Ready) return -1;
+    Xil_DCacheFlushRange(Inst->CmaDstAddr, Inst->TransferBytes);
+    return (XAxiDma_SimpleTransfer(&Inst->DmaInst, Inst->CmaDstAddr, Inst->TransferBytes, XAXIDMA_DEVICE_TO_DMA) == XST_SUCCESS) ? 0 : -1;
+}
+`,
+        initCall: `${inst}_Init(&x${inst}, (uintptr_t)CMA_MEM_BASE, DMA_BUF_BYTES);`,
+        pollCall: `${inst}_StartS2MM(&x${inst});`,
+      };
+
+    case 'axi_vdma':
+      return {
+        headerFilename: hFile,
+        sourceFilename: cFile,
+        driverSummary: 'Xilinx XAxiVdma Triple Framebuffer S2MM/MM2S Driver',
+        headerContent: `#ifndef DRV_${upper}_H
+#define DRV_${upper}_H
+#include <stdint.h>
+#include "xaxivdma.h"
+#include "xparameters.h"
+
+typedef struct {
+    XAxiVdma  Vdma;
+    uintptr_t FrameBase;
+    uint8_t   Ready;
+} ${inst}_Drv_t;
+
+int ${inst}_Init(${inst}_Drv_t *Inst, uintptr_t FrameBase);
+#endif
+`,
+        sourceContent: `#include "${hFile}"
+
+int ${inst}_Init(${inst}_Drv_t *Inst, uintptr_t FrameBase) {
+    if (!Inst) return -1;
+    Inst->FrameBase = FrameBase;
+    Inst->Ready     = 0U;
+#ifdef XPAR_AXIVDMA_0_DEVICE_ID
+    XAxiVdma_Config *cfg = XAxiVdma_LookupConfig(XPAR_AXIVDMA_0_DEVICE_ID);
+    if (cfg && XAxiVdma_CfgInitialize(&Inst->Vdma, cfg, cfg->BaseAddress) == XST_SUCCESS) {
+        Inst->Ready = 1U;
+        return 0;
+    }
+#endif
+    return -1;
+}
+`,
+        initCall: `${inst}_Init(&x${inst}, (uintptr_t)CMA_MEM_BASE);`,
+        pollCall: '',
+      };
+
+    case 'xadc_wiz':
+      return {
+        headerFilename: hFile,
+        sourceFilename: cFile,
+        driverSummary: 'Xilinx XSysMon Zynq Die Temperature & VCCINT Reader',
+        headerContent: `#ifndef DRV_${upper}_H
+#define DRV_${upper}_H
+#include <stdint.h>
+#include "xsysmon.h"
+#include "xparameters.h"
+
+typedef struct {
+    XSysMon SysMon;
+    int32_t TempMilliC;
+    uint8_t Ready;
+} ${inst}_Drv_t;
+
+int     ${inst}_Init(${inst}_Drv_t *Inst);
+int32_t ${inst}_ReadTempMilliC(${inst}_Drv_t *Inst);
+#endif
+`,
+        sourceContent: `#include "${hFile}"
+
+int ${inst}_Init(${inst}_Drv_t *Inst) {
+    if (!Inst) return -1;
+    Inst->TempMilliC = 0;
+    Inst->Ready      = 0U;
+#ifdef XPAR_SYSMON_0_DEVICE_ID
+    XSysMon_Config *cfg = XSysMon_LookupConfig(XPAR_SYSMON_0_DEVICE_ID);
+    if (cfg && XSysMon_CfgInitialize(&Inst->SysMon, cfg, cfg->BaseAddress) == XST_SUCCESS) {
+        XSysMon_SetSequencerMode(&Inst->SysMon, XSM_SEQ_MODE_SAFE);
+        Inst->Ready = 1U;
+        return 0;
+    }
+#endif
+    return -1;
+}
+
+int32_t ${inst}_ReadTempMilliC(${inst}_Drv_t *Inst) {
+    if (!Inst || !Inst->Ready) return 0;
+    uint16_t raw = XSysMon_GetAdcData(&Inst->SysMon, XSM_CH_TEMP);
+    Inst->TempMilliC = (int32_t)(XSysMon_RawToTemperature(raw) * 1000.0f);
+    return Inst->TempMilliC;
+}
+`,
+        initCall: `${inst}_Init(&x${inst});`,
+        pollCall: `${inst}_ReadTempMilliC(&x${inst});`,
+      };
+
+    case 'axi_iic':
+      return {
+        headerFilename: hFile,
+        sourceFilename: cFile,
+        driverSummary: 'Xilinx XIic PL Fast-Mode I2C Master Driver',
+        headerContent: `#ifndef DRV_${upper}_H\n#define DRV_${upper}_H\n#include "xiic.h"\n#include "xparameters.h"\ntypedef struct { XIic Iic; uint8_t Ready; } ${inst}_Drv_t;\nint ${inst}_Init(${inst}_Drv_t *Inst);\n#endif\n`,
+        sourceContent: `#include "${hFile}"\nint ${inst}_Init(${inst}_Drv_t *Inst) {\n    if (!Inst) return -1;\n    Inst->Ready = 0U;\n#ifdef XPAR_IIC_0_DEVICE_ID\n    if (XIic_Initialize(&Inst->Iic, XPAR_IIC_0_DEVICE_ID) == XST_SUCCESS) { Inst->Ready = 1U; return 0; }\n#endif\n    return -1;\n}\n`,
+        initCall: `${inst}_Init(&x${inst});`,
+        pollCall: '',
+      };
+
+    case 'axi_qspi':
+      return {
+        headerFilename: hFile,
+        sourceFilename: cFile,
+        driverSummary: 'Xilinx XSpi PL Quad-SPI Master Driver',
+        headerContent: `#ifndef DRV_${upper}_H\n#define DRV_${upper}_H\n#include "xspi.h"\n#include "xparameters.h"\ntypedef struct { XSpi Spi; uint8_t Ready; } ${inst}_Drv_t;\nint ${inst}_Init(${inst}_Drv_t *Inst);\n#endif\n`,
+        sourceContent: `#include "${hFile}"\nint ${inst}_Init(${inst}_Drv_t *Inst) {\n    if (!Inst) return -1;\n    Inst->Ready = 0U;\n#ifdef XPAR_SPI_0_DEVICE_ID\n    if (XSpi_Initialize(&Inst->Spi, XPAR_SPI_0_DEVICE_ID) == XST_SUCCESS) { Inst->Ready = 1U; return 0; }\n#endif\n    return -1;\n}\n`,
+        initCall: `${inst}_Init(&x${inst});`,
+        pollCall: '',
+      };
+
+    case 'axi_uartlite':
+      return {
+        headerFilename: hFile,
+        sourceFilename: cFile,
+        driverSummary: 'Xilinx XUartLite PL High-Speed UART Driver',
+        headerContent: `#ifndef DRV_${upper}_H\n#define DRV_${upper}_H\n#include "xuartlite.h"\n#include "xparameters.h"\ntypedef struct { XUartLite Uart; uint8_t Ready; } ${inst}_Drv_t;\nint ${inst}_Init(${inst}_Drv_t *Inst);\n#endif\n`,
+        sourceContent: `#include "${hFile}"\nint ${inst}_Init(${inst}_Drv_t *Inst) {\n    if (!Inst) return -1;\n    Inst->Ready = 0U;\n#ifdef XPAR_UARTLITE_0_DEVICE_ID\n    if (XUartLite_Initialize(&Inst->Uart, XPAR_UARTLITE_0_DEVICE_ID) == XST_SUCCESS) { Inst->Ready = 1U; return 0; }\n#endif\n    return -1;\n}\n`,
+        initCall: `${inst}_Init(&x${inst});`,
+        pollCall: '',
+      };
+
+    case 'gpio_pin':
+      return {
+        headerFilename: hFile,
+        sourceFilename: cFile,
+        driverSummary: 'Xilinx XGpio PL Pin Read/Write Driver',
+        headerContent: `#ifndef DRV_${upper}_H\n#define DRV_${upper}_H\n#include <stdint.h>\n#include "xgpio.h"\n#include "xparameters.h"\ntypedef struct { XGpio Gpio; uint8_t Ready; } ${inst}_Drv_t;\nint ${inst}_Init(${inst}_Drv_t *Inst);\nvoid ${inst}_Write(${inst}_Drv_t *Inst, uint32_t Mask);\n#endif\n`,
+        sourceContent: `#include "${hFile}"\nint ${inst}_Init(${inst}_Drv_t *Inst) {\n    if (!Inst) return -1;\n    Inst->Ready = 0U;\n#ifdef XPAR_GPIO_0_DEVICE_ID\n    if (XGpio_Initialize(&Inst->Gpio, XPAR_GPIO_0_DEVICE_ID) == XST_SUCCESS) {\n        XGpio_SetDataDirection(&Inst->Gpio, 1U, 0x00U);\n        Inst->Ready = 1U;\n        return 0;\n    }\n#endif\n    return -1;\n}\nvoid ${inst}_Write(${inst}_Drv_t *Inst, uint32_t Mask) {\n    if (Inst && Inst->Ready) XGpio_DiscreteWrite(&Inst->Gpio, 1U, Mask);\n}\n`,
+        initCall: `${inst}_Init(&x${inst});`,
+        pollCall: `${inst}_Write(&x${inst}, (ulIrqCount & 0x1U));`,
+      };
+
+    default: {
+      const hasAddr = Boolean(node.config?.baseAddress);
+      return {
+        headerFilename: hFile,
+        sourceFilename: cFile,
+        driverSummary: hasAddr
+          ? `Vitis MMIO & Stream Interface Driver (${baseAddr})`
+          : `PL Datapath Companion Header (${node.type})`,
+        headerContent: `#ifndef DRV_${upper}_H
+#define DRV_${upper}_H
+
+#include <stdint.h>
+#include "xil_io.h"
+#include "xparameters.h"
+
+#define ${upper}_CLOCK_MHZ ${Number(node.config?.clockFreqMhz || 100)}U
+${hasAddr ? `#ifndef XPAR_${upper}_BASEADDR\n#define XPAR_${upper}_BASEADDR ${baseAddr}U\n#endif\n` : ''}
+typedef struct {
+    uintptr_t BaseAddr;
+    uint8_t   Initialized;
+} ${inst}_Drv_t;
+
+int ${inst}_Init(${inst}_Drv_t *Inst);
+
+#endif
+`,
+        sourceContent: `#include "${hFile}"
+
+int ${inst}_Init(${inst}_Drv_t *Inst) {
+    if (!Inst) return -1;
+    Inst->BaseAddr    = ${hasAddr ? `(uintptr_t)XPAR_${upper}_BASEADDR` : '0U'};
+    Inst->Initialized = 1U;
+    return 0;
+}
+`,
+        initCall: `${inst}_Init(&x${inst});`,
+        pollCall: '',
+      };
+    }
+  }
+}
+
+export function generateDriverAndBundleCollection(
+  _project: ProjectRecord,
+  nodes: SchematicNode[],
+  _pins: PinMapping[]
+): {
+  driverFiles: DriverSourceFile[];
+  blockBundles: BlockImplementationBundle[];
+  plInitLines: string[];
+  plPollLines: string[];
+  psInitLines: string[];
+  psStepLines: string[];
+  driverDecls: string[];
+  driverIncludes: string[];
+} {
+  const driverFiles: DriverSourceFile[] = [];
+  const blockBundles: BlockImplementationBundle[] = [];
+  const plInitLines: string[] = [];
+  const plPollLines: string[] = [];
+  const psInitLines: string[] = [];
+  const psStepLines: string[] = [];
+  const driverDecls: string[] = [];
+  const driverIncludes: string[] = [];
+  const seenFiles = new Set<string>();
+
+  for (const node of nodes) {
+    const inst = sanitizeId(node.instanceName || node.label);
+    const domain = getNodeDomain(node);
+    const hw = getHardwareViewForNode(node);
+    const drv = generateBlockDriver(node);
+
+    blockBundles.push({
+      nodeId: node.id,
+      instanceName: inst,
+      label: node.label,
+      nodeType: node.type,
+      domain,
+      hwKind: hw.hwKind,
+      hwFilename: hw.hwFilename,
+      hwSummary: hw.hwSummary,
+      hwCode: hw.hwCode,
+      driverHeaderFilename: drv.headerFilename,
+      driverSourceFilename: drv.sourceFilename,
+      driverSummary: drv.driverSummary,
+      driverHeaderCode: drv.headerContent,
+      driverSourceCode: drv.sourceContent,
+      axiBaseAddress: node.config?.baseAddress ? String(node.config.baseAddress) : undefined,
+    });
+
+    if (!seenFiles.has(drv.sourceFilename)) {
+      seenFiles.add(drv.sourceFilename);
+      driverFiles.push({
+        filename: drv.sourceFilename,
+        headerFilename: drv.headerFilename,
+        instanceName: inst,
+        nodeId: node.id,
+        nodeType: node.type,
+        headerContent: drv.headerContent,
+        sourceContent: drv.sourceContent,
+      });
+      driverIncludes.push(`#include "drivers/${drv.headerFilename}"`);
+      if (domain === 'pl') {
+        driverDecls.push(`${inst}_Drv_t x${inst};`);
+        if (drv.initCall) plInitLines.push(`    ${drv.initCall}`);
+        if (drv.pollCall) plPollLines.push(`        ${drv.pollCall}`);
+      } else {
+        if (drv.initCall) psInitLines.push(`    ${drv.initCall}`);
+        if (drv.pollCall) psStepLines.push(`        ${drv.pollCall}`);
+      }
+    }
+  }
+
+  return {
+    driverFiles,
+    blockBundles,
+    plInitLines,
+    plPollLines,
+    psInitLines,
+    psStepLines,
+    driverDecls,
+    driverIncludes,
+  };
+}

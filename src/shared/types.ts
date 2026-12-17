@@ -145,6 +145,34 @@ export interface VerilogSourceFile {
   content: string;
 }
 
+export interface DriverSourceFile {
+  filename: string;
+  headerFilename: string;
+  instanceName: string;
+  nodeId: string;
+  nodeType: string;
+  headerContent: string;
+  sourceContent: string;
+}
+
+export interface BlockImplementationBundle {
+  nodeId: string;
+  instanceName: string;
+  label: string;
+  nodeType: string;
+  domain: NodeDomain;
+  hwKind: 'verilog_rtl' | 'xilinx_bd_ip' | 'ps_freertos';
+  hwFilename: string;
+  hwSummary: string;
+  hwCode: string;
+  driverHeaderFilename: string;
+  driverSourceFilename: string;
+  driverSummary: string;
+  driverHeaderCode: string;
+  driverSourceCode: string;
+  axiBaseAddress?: string;
+}
+
 export interface CodegenBundle {
   cFilename: string;
   cCode: string;
@@ -155,6 +183,8 @@ export interface CodegenBundle {
   programPlJtagTcl: string;
   makefile: string;
   verilogFiles: VerilogSourceFile[];
+  driverFiles: DriverSourceFile[];
+  blockBundles: BlockImplementationBundle[];
 }
 
 export interface ToolchainBinaryInfo {

@@ -276,12 +276,21 @@ export default function BlockLibraryDrawer({
                         e.dataTransfer.effectAllowed = 'copy';
                       }}
                       onClick={() => onAddBlock(item)}
-                      title={`${item.title} (${item.domain === 'pl' ? 'PL Bitstream IP' : 'PS FreeRTOS Module'}) — ${item.vlnv}`}
+                      title={`${item.title} (${
+                        item.domain === 'pl'
+                          ? 'PL Block: Verilog RTL / Vivado IP + PS Vitis C Driver'
+                          : 'PS Block: ARM Cortex-A9 FreeRTOS C Task'
+                      }) — ${item.vlnv}`}
                       className="flex items-center justify-between gap-2 px-2 py-1.5 bg-white border border-slate-200 rounded-md text-[11.5px] font-medium text-slate-800 cursor-grab active:cursor-grabbing hover:border-blue-300 hover:bg-blue-50/40 transition-colors"
                     >
                       <div className="flex items-center gap-2 min-w-0">
                         <LibraryGlyph iconKey={item.iconKey} />
-                        <span className="truncate">{item.title}</span>
+                        <div className="min-w-0">
+                          <div className="truncate">{item.title}</div>
+                          <div className="text-[9.5px] font-mono text-slate-400 truncate">
+                            {item.domain === 'pl' ? 'HDL/RTL + Vitis C Drv' : 'PS FreeRTOS Task'}
+                          </div>
+                        </div>
                       </div>
                       <span
                         className={`shrink-0 px-1 py-[1px] rounded-xs text-[9px] font-mono font-bold leading-none border ${

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Button } from '@fluentui/react-components';
 import {
   ArrowDownload16Regular,
@@ -13,13 +13,23 @@ import {
 } from '@fluentui/react-icons';
 import type { BuildRunRecord, CodegenBundle } from '../shared/types';
 
-export type CodeFileTab = 'c' | 'tcl' | 'pl_jtag' | 'xdc' | 'vitis' | 'jtag' | 'makefile' | `rtl:${string}`;
+export type CodeFileTab =
+  | 'c'
+  | 'tcl'
+  | 'pl_jtag'
+  | 'xdc'
+  | 'vitis'
+  | 'jtag'
+  | 'makefile'
+  | `rtl:${string}`
+  | `drv:${string}`;
 
 interface CodePanelProps {
   projectName: string;
   codegen: CodegenBundle;
   builds?: BuildRunRecord[];
   fullWidth?: boolean;
+  requestedTab?: { tab: CodeFileTab; seq: number } | null;
 }
 
 function highlightLine(line: string, lang: 'c' | 'tcl' | 'xdc' | 'make' | 'verilog') {
@@ -92,14 +102,19 @@ export default function CodePanel({
   codegen,
   builds = [],
   fullWidth = false,
+  requestedTab = null,
 }: CodePanelProps) {
-  const [activeTab, setActiveTab] = useState<CodeFileTab>('c');
+  const [activeTab, setActiveTab] = useState<CodeFileTab>(requestedTab?.tab || 'c');
+  useEffect(() => {
+    if (requestedTab) setActiveTab(requestedTab.tab);
+  }, [requestedTab]);
   const [copied, setCopied] = useState(false);
   const [treeOpen, setTreeOpen] = useState(true);
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({
     root: true,
     rtl: true,
     src: true,
+    drivers: true,
     vivado_bd: true,
     constraints: true,
     vitis_ws: true,
@@ -115,9 +130,28 @@ export default function CodePanel({
     content: vf.content,
   }));
 
+  const driverEntries = (codegen.driverFiles || []).flatMap((df) => [
+    {
+      id: `drv:${df.headerFilename}` as CodeFileTab,
+      folder: 'drivers' as const,
+      filename: df.headerFilename,
+      title: `Vitis C Driver Header: src/drivers/${df.headerFilename} (${df.instanceName})`,
+      lang: 'c' as const,
+      content: df.headerContent,
+    },
+    {
+      id: `drv:${df.filename}` as CodeFileTab,
+      folder: 'drivers' as const,
+      filename: df.filename,
+      title: `Vitis C Driver Source: src/drivers/${df.filename} (${df.instanceName})`,
+      lang: 'c' as const,
+      content: df.sourceContent,
+    },
+  ]);
+
   const files: Array<{
     id: CodeFileTab;
-    folder: 'rtl' | 'src' | 'vivado_bd' | 'constraints' | 'vitis_ws' | 'root';
+    folder: 'rtl' | 'src' | 'drivers' | 'vivado_bd' | 'constraints' | 'vitis_ws' | 'root';
     filename: string;
     title: string;
     lang: 'c' | 'tcl' | 'xdc' | 'make' | 'verilog';
@@ -132,6 +166,7 @@ export default function CodePanel({
       lang: 'c',
       content: codegen.cCode,
     },
+    ...driverEntries,
     {
       id: 'tcl',
       folder: 'vivado_bd',
@@ -220,7 +255,7 @@ export default function CodePanel({
   };
 
   const renderFolderBranch = (
-    folderKey: 'rtl' | 'src' | 'vivado_bd' | 'constraints' | 'vitis_ws',
+    folderKey: 'rtl' | 'src' | 'drivers' | 'vivado_bd' | 'constraints' | 'vitis_ws',
     folderLabel: string
   ) => {
     const isExp = expandedFolders[folderKey];
@@ -254,7 +289,7 @@ export default function CodePanel({
                 type="button"
                 onClick={() => setActiveTab(f.id)}
                 className={`w-full flex items-center gap-1.5 px-1.5 py-0.5 rounded text-[11.5px] font-mono transition-colors ${
-                  activeTab === f.id
+                  current.id === f.id
                     ? 'bg-blue-50 text-blue-700 font-semibold border border-blue-200'
                     : 'text-slate-700 hover:bg-slate-200/60 border border-transparent'
                 }`}
@@ -312,6 +347,7 @@ export default function CodePanel({
               <div className="pl-2 space-y-1">
                 {rtlFiles.length > 0 && renderFolderBranch('rtl', `rtl (${rtlFiles.length})`)}
                 {renderFolderBranch('src', 'src')}
+                {driverEntries.length > 0 && renderFolderBranch('drivers', `src/drivers (${codegen.driverFiles?.length || 0})`)}
                 {renderFolderBranch('vivado_bd', 'vivado_bd')}
                 {renderFolderBranch('constraints', 'constraints')}
                 {renderFolderBranch('vitis_ws', 'vitis_ws')}
@@ -392,7 +428,7 @@ export default function CodePanel({
                 type="button"
                 onClick={() => setActiveTab(f.id)}
                 className={`px-2 py-0.5 rounded text-[11px] font-mono whitespace-nowrap transition-colors ${
-                  activeTab === f.id
+                  current.id === f.id
                     ? 'bg-white text-slate-900 font-semibold border border-slate-200 shadow-2xs'
                     : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/50'
                 }`}

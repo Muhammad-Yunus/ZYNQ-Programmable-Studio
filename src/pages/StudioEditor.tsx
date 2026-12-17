@@ -9,8 +9,8 @@ import {
 import { api } from '../api/client';
 import BlockLibraryDrawer from '../components/BlockLibraryDrawer';
 import BoardPinoutPanel from '../components/BoardPinoutPanel';
-import CodePanel from '../components/CodePanel';
-import PropertiesPanel from '../components/PropertiesPanel';
+import CodePanel, { type CodeFileTab } from '../components/CodePanel';
+import PropertiesPanel, { type NodeInspectorTab } from '../components/PropertiesPanel';
 import SchematicCanvas from '../components/SchematicCanvas';
 import StudioShell, { type RailSection, type ViewMode } from '../components/StudioShell';
 import TargetSettingsPanel from '../components/TargetSettingsPanel';
@@ -50,6 +50,8 @@ export default function StudioEditor() {
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [propsCollapsed, setPropsCollapsed] = useState(false);
+  const [requestedInspectorTab, setRequestedInspectorTab] = useState<{ tab: NodeInspectorTab; seq: number } | null>(null);
+  const [requestedCodeTab, setRequestedCodeTab] = useState<{ tab: CodeFileTab; seq: number } | null>(null);
 
   const [terminalTab, setTerminalTab] = useState<TerminalTab>('build');
   const [terminalCollapsed, setTerminalCollapsed] = useState(false);
@@ -403,6 +405,33 @@ export default function StudioEditor() {
     [nodes, selectedNodeId]
   );
 
+  const selectedBlockBundle = useMemo(
+    () => codegen?.blockBundles?.find((b) => b.nodeId === selectedNodeId) ?? null,
+    [codegen, selectedNodeId]
+  );
+
+  const handleInspectBlock = useCallback(
+    (nodeId: string, focus: 'hw' | 'driver') => {
+      setSelectedNodeId(nodeId);
+      setSelectedEdgeId(null);
+      setRequestedInspectorTab((prev) => ({ tab: focus, seq: (prev?.seq ?? 0) + 1 }));
+      if (viewMode === 'graph' && rightTab === 'pinout') {
+        setPropsCollapsed(false);
+      } else {
+        setRightTab('properties');
+      }
+    },
+    [rightTab, viewMode]
+  );
+
+  const handleOpenCodeFile = useCallback(
+    (tab: CodeFileTab) => {
+      setRequestedCodeTab((prev) => ({ tab, seq: (prev?.seq ?? 0) + 1 }));
+      setRightTab('code');
+    },
+    []
+  );
+
   if (loading || !project || !codegen) {
     return (
       <div className="h-screen flex items-center justify-center bg-[#F8F9FB]">
@@ -463,10 +492,12 @@ export default function StudioEditor() {
               <SchematicCanvas
                 nodes={nodes}
                 edges={edges}
+                blockBundles={codegen.blockBundles}
                 selectedNodeId={selectedNodeId}
                 selectedEdgeId={selectedEdgeId}
                 onSelectNode={(nid) => setSelectedNodeId(nid)}
                 onSelectEdge={(eid) => setSelectedEdgeId(eid)}
+                onInspectBlock={handleInspectBlock}
                 onNodesChange={handleNodesChange}
                 onEdgesChange={handleEdgesChange}
                 onDropLibraryBlock={(item, x, y) => handleAddBlock(item, x, y)}
@@ -620,6 +651,7 @@ export default function StudioEditor() {
                     projectName={project.name}
                     codegen={codegen}
                     builds={builds}
+                    requestedTab={requestedCodeTab}
                   />
                 )}
 
@@ -628,8 +660,11 @@ export default function StudioEditor() {
                     node={selectedNode}
                     pins={pins}
                     projectId={project.id}
+                    bundle={selectedBlockBundle}
+                    requestedSubTab={requestedInspectorTab}
                     onUpdateNode={handleUpdateSelectedNode}
                     onAssignNodePin={handleAssignNodePin}
+                    onOpenCodeFile={handleOpenCodeFile}
                   />
                 )}
 
@@ -659,17 +694,20 @@ export default function StudioEditor() {
                     onClick={() => setPropsCollapsed((v) => !v)}
                     className="w-full px-3 py-1.5 bg-[#F8F9FB] border-b border-slate-200 flex items-center justify-between text-[12px] font-semibold text-slate-900"
                   >
-                    <span>Component Properties</span>
+                    <span>Component Properties (Config · Verilog · Vitis C)</span>
                     {propsCollapsed ? <ChevronUp16Regular /> : <ChevronDown16Regular />}
                   </button>
                   {!propsCollapsed && (
-                    <div className="max-h-[210px] overflow-y-auto">
+                    <div className="max-h-[260px] overflow-y-auto">
                       <PropertiesPanel
                         node={selectedNode}
                         pins={pins}
                         projectId={project.id}
+                        bundle={selectedBlockBundle}
+                        requestedSubTab={requestedInspectorTab}
                         onUpdateNode={handleUpdateSelectedNode}
                         onAssignNodePin={handleAssignNodePin}
+                        onOpenCodeFile={handleOpenCodeFile}
                       />
                     </div>
                   )}

@@ -313,16 +313,38 @@ export function writeWorkspaceArtifacts(
   const artifactDir = path.join(getArtifactsBaseDir(), String(projectId));
   const rtlDir = path.join(artifactDir, 'rtl');
   const srcDir = path.join(artifactDir, 'src');
+  const driversDir = path.join(srcDir, 'drivers');
   const buildDir = path.join(artifactDir, 'build');
 
   fs.mkdirSync(rtlDir, { recursive: true });
   fs.mkdirSync(srcDir, { recursive: true });
+  fs.mkdirSync(driversDir, { recursive: true });
   fs.mkdirSync(buildDir, { recursive: true });
 
   const bundle = generateAllCode(project, nodes, edges, pins);
 
+  // Clean stale generated RTL & driver files from previous graph states so Vitis/Vivado only compile active blocks
+  const activeRtl = new Set(bundle.verilogFiles.map((f) => f.filename));
+  for (const f of fs.readdirSync(rtlDir)) {
+    if (f.endsWith('.v') && !activeRtl.has(f)) {
+      fs.unlinkSync(path.join(rtlDir, f));
+    }
+  }
+  const activeDrivers = new Set(
+    (bundle.driverFiles || []).flatMap((d) => [d.filename, d.headerFilename])
+  );
+  for (const f of fs.readdirSync(driversDir)) {
+    if ((f.endsWith('.c') || f.endsWith('.h')) && !activeDrivers.has(f)) {
+      fs.unlinkSync(path.join(driversDir, f));
+    }
+  }
+
   for (const vf of bundle.verilogFiles) {
     fs.writeFileSync(path.join(rtlDir, vf.filename), vf.content, 'utf8');
+  }
+  for (const df of bundle.driverFiles || []) {
+    fs.writeFileSync(path.join(driversDir, df.headerFilename), df.headerContent, 'utf8');
+    fs.writeFileSync(path.join(driversDir, df.filename), df.sourceContent, 'utf8');
   }
   fs.writeFileSync(path.join(srcDir, bundle.cFilename), bundle.cCode, 'utf8');
   fs.writeFileSync(path.join(artifactDir, 'design_1.tcl'), bundle.vivadoTcl, 'utf8');

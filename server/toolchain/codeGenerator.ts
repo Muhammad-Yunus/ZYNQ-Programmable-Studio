@@ -9,8 +9,10 @@ import type {
 import {
   generateProjectVerilogFiles,
   getRtlModuleName,
+  hasCustomRtlAxiLite,
   isCustomRtlBlock,
 } from './verilogTemplates';
+import { generateDriverAndBundleCollection } from './driverGenerator';
 
 function sanitizeId(name: string): string {
   return name.replace(/[^a-zA-Z0-9_]/g, '_').replace(/^(\d)/, '_$1');
@@ -429,19 +431,22 @@ export function generateVivadoTcl(
     }
   }
 
-  // Resolve real AXI-Lite / AXI4-MM Slave cells that actually expose S_AXI / S_AXI_LITE
+  // Resolve all AXI-Lite / AXI4-MM Slave cells (Custom AXI4-Lite RTL + Xilinx Catalog IP)
   const getAxiSlaveIntf = (node: SchematicNode): string | null => {
     const inst = sanitizeId(node.instanceName || node.label);
+    if (hasCustomRtlAxiLite(node.type)) {
+      return `${inst}/S_AXI`;
+    }
     switch (node.type) {
       case 'dma_controller':
       case 'axi_vdma':
         return `${inst}/S_AXI_LITE`;
+      case 'xadc_wiz':
+        return `${inst}/s_axi_lite`;
       case 'axi_iic':
       case 'axi_qspi':
       case 'axi_uartlite':
       case 'gpio_pin':
-      case 'xadc_wiz':
-      case 'axi_pwm':
         return `${inst}/S_AXI`;
       default:
         return null;
@@ -449,13 +454,20 @@ export function generateVivadoTcl(
   };
 
   const axiSlaveCells = plNodes
-    .map((n) => ({ node: n, intf: getAxiSlaveIntf(n) }))
-    .filter((x): x is { node: SchematicNode; intf: string } => Boolean(x.intf));
+    .map((n) => ({ node: n, intf: getAxiSlaveIntf(n), inst: sanitizeId(n.instanceName || n.label) }))
+    .filter((x): x is { node: SchematicNode; intf: string; inst: string } => Boolean(x.intf));
 
   const gp0InterconnectLines: string[] = [];
   if (axiSlaveCells.length > 0) {
     gp0InterconnectLines.push(
       `# Wire PS7 M_AXI_GP0 -> ps7_0_axi_periph -> ${axiSlaveCells.length} PL AXI-Lite Slave(s)`,
+      `proc connect_pl_axi_slave {m_axi cell_inst preferred_pin} {`,
+      `    set target_pin [get_bd_intf_pins -quiet $preferred_pin]`,
+      `    if {$target_pin eq ""} { set target_pin [get_bd_intf_pins -quiet "$cell_inst/S_AXI_LITE"] }`,
+      `    if {$target_pin eq ""} { set target_pin [get_bd_intf_pins -quiet "$cell_inst/s_axi_lite"] }`,
+      `    if {$target_pin eq ""} { set target_pin [get_bd_intf_pins -quiet "$cell_inst/S_AXI"] }`,
+      `    if {$target_pin ne ""} { connect_bd_intf_net [get_bd_intf_pins $m_axi] $target_pin }`,
+      `}`,
       `connect_bd_net [get_bd_pins processing_system7_0/FCLK_CLK0] [get_bd_pins ps7_0_axi_periph/ACLK]`,
       `connect_bd_net [get_bd_pins processing_system7_0/FCLK_CLK0] [get_bd_pins ps7_0_axi_periph/S00_ACLK]`,
       `connect_bd_net [get_bd_pins rst_ps7_0_${clkMhz}M/interconnect_aresetn] [get_bd_pins ps7_0_axi_periph/ARESETN]`,
@@ -467,7 +479,7 @@ export function generateVivadoTcl(
       gp0InterconnectLines.push(
         `connect_bd_net [get_bd_pins processing_system7_0/FCLK_CLK0] [get_bd_pins ps7_0_axi_periph/M${mIdx}_ACLK]`,
         `connect_bd_net [get_bd_pins rst_ps7_0_${clkMhz}M/peripheral_aresetn] [get_bd_pins ps7_0_axi_periph/M${mIdx}_ARESETN]`,
-        `connect_bd_intf_net [get_bd_intf_pins ps7_0_axi_periph/M${mIdx}_AXI] [get_bd_intf_pins ${cell.intf}]`
+        `connect_pl_axi_slave "ps7_0_axi_periph/M${mIdx}_AXI" "${cell.inst}" "${cell.intf}"`
       );
     });
   }
@@ -792,15 +804,6 @@ export function generateFreeRtosC(
   const firNode = plNodes.find((n) => n.type === 'fir_filter');
   const clkNode = nodes.find((n) => n.type === 'clock_gen');
 
-  const hasI2cPl = plNodes.some((n) => n.type === 'axi_iic');
-  const hasSpiPl = plNodes.some((n) => n.type === 'axi_qspi');
-  const hasUartPl = plNodes.some((n) => n.type === 'axi_uartlite');
-  const hasGpioPl = plNodes.some((n) => n.type === 'gpio_pin' || n.type === 'axi_pwm');
-  const hasXadc = plNodes.some((n) => n.type === 'xadc_wiz');
-  const hasEth = plNodes.some((n) => n.type === 'emio_gmii') || psNodes.some((n) => n.type === 'ps_lwip');
-  const hasSd = psNodes.some((n) => n.type === 'ps_sd_fatfs');
-  const hasRtc = psNodes.some((n) => n.type === 'ps_mio_i2c');
-
   const dmaBase = dmaNode?.config?.baseAddress || vdmaNode?.config?.baseAddress || '0x40400000';
   const cmaBase = bufNode?.config?.baseAddress || fftNode?.config?.dmaHeap || '0x18000000';
   const rawFftSize = Number(fftNode?.config?.fftSize || 1024);
@@ -812,20 +815,14 @@ export function generateFreeRtosC(
   const firTaps = Number(firNode?.config?.taps || 128);
   const clkMhz = Number(clkNode?.config?.clockFreqMhz ?? project.clockFreqMhz) || 50;
 
-  const extraHeaders = [
-    dmaNode ? '#include "xaxidma.h"' : '',
-    vdmaNode ? '#include "xaxivdma.h"' : '',
-    hasI2cPl ? '#include "xiic.h"' : '',
-    hasRtc ? '#include "xiicps.h"' : '',
-    hasSpiPl ? '#include "xspi.h"' : '',
-    hasUartPl ? '#include "xuartlite.h"' : '',
-    hasGpioPl ? '#include "xgpio.h"' : '',
-    hasXadc ? '#include "xsysmon.h"' : '',
-    hasEth ? '#include "lwip/tcp.h"' : '',
-    hasSd ? '#include "ff.h" // FatFs SDIO0' : '',
-  ]
-    .filter(Boolean)
-    .join('\n');
+  const {
+    plInitLines,
+    plPollLines,
+    psInitLines,
+    psStepLines,
+    driverDecls,
+    driverIncludes,
+  } = generateDriverAndBundleCollection(project, nodes, pins);
 
   const plBaseDefines = plNodes
     .filter((n) => Boolean(n.config?.baseAddress))
@@ -843,41 +840,9 @@ export function generateFreeRtosC(
     .map((p) => `${p.ebazPin} (${p.signalName}, ${p.ioStandard})`)
     .join(', ');
 
-  const pwmNode = plNodes.find((n) => n.type === 'axi_pwm');
-  const pwmBaseAddr = pwmNode?.config?.baseAddress || '0x43C30000';
-
-  const driverInstances = [
-    dmaNode ? 'XAxiDma xAxiDmaInst;' : '',
-    hasI2cPl ? 'XIic xPlIicInst;' : '',
-    hasSpiPl ? 'XSpi xPlSpiInst;' : '',
-    hasUartPl ? 'XUartLite xPlUartInst;' : '',
-    plNodes.some((n) => n.type === 'gpio_pin') ? 'XGpio xPlGpioInst;' : '',
-    'XScuGic xIntcInst;',
-  ]
-    .filter(Boolean)
-    .join('\n');
-
-  const driverInitCalls = [
-    dmaNode
-      ? `    {\n        XAxiDma_Config *cfg = XAxiDma_LookupConfig(XPAR_AXIDMA_0_DEVICE_ID);\n        if (cfg) { XAxiDma_CfgInitialize(&xAxiDmaInst, cfg); XAxiDma_IntrDisable(&xAxiDmaInst, XAXIDMA_IRQ_ALL_MASK, XAXIDMA_DMA_TO_DEVICE); }\n    }`
-      : '',
-    hasI2cPl ? `    XIic_Initialize(&xPlIicInst, XPAR_AXI_IIC_0_DEVICE_ID);` : '',
-    hasSpiPl ? `    XSpi_Initialize(&xPlSpiInst, XPAR_AXI_QUAD_SPI_0_DEVICE_ID);` : '',
-    hasUartPl ? `    XUartLite_Initialize(&xPlUartInst, XPAR_AXI_UARTLITE_0_DEVICE_ID);` : '',
-    plNodes.some((n) => n.type === 'gpio_pin')
-      ? `    XGpio_Initialize(&xPlGpioInst, XPAR_AXI_GPIO_0_DEVICE_ID);`
-      : '',
-    pwmNode
-      ? `    for (uint32_t ch = 0; ch < 6; ch++) { Xil_Out32(${pwmBaseAddr}U + (ch * 4U), 1500U); }`
-      : '',
-    `    {\n        XScuGic_Config *gicCfg = XScuGic_LookupConfig(XPAR_SCUGIC_SINGLE_DEVICE_ID);\n        if (gicCfg) {\n            XScuGic_CfgInitialize(&xIntcInst, gicCfg, gicCfg->CpuBaseAddress);\n            XScuGic_Connect(&xIntcInst, XPS_FPGA0_INT_ID, (Xil_ExceptionHandler)vPL_IRQ_F2P_Handler, NULL);\n            XScuGic_Enable(&xIntcInst, XPS_FPGA0_INT_ID);\n        }\n    }`,
-  ]
-    .filter(Boolean)
-    .join('\n');
-
   return `// ${project.name}.c — Self-Contained FreeRTOS Firmware for EBAZ4205 (Zynq-7010)
 // Active Pins: ${activePinsComment || 'Default MIO/PL_XTAL'}
-// Architecture: ${plNodes.length} PL Bitstream IP/RTL blocks | ${psNodes.length} PS Cortex-A9 Tasks
+// Architecture: ${plNodes.length} PL Bitstream IP/RTL blocks (with Vitis C Drivers) | ${psNodes.length} PS Cortex-A9 Tasks
 /*
 ${psTaskComments || ' *   [PS FreeRTOS] Default Cortex-A9 Scheduler'}
  */
@@ -891,7 +856,8 @@ ${psTaskComments || ' *   [PS FreeRTOS] Default Cortex-A9 Scheduler'}
 #include "xil_io.h"
 #include "xil_mmu.h"
 #include "xscugic.h"
-${extraHeaders ? extraHeaders + '\n' : ''}
+${driverIncludes.join('\n')}
+
 #define DMA_BASE_ADDR              ${dmaBase}U
 #define CMA_MEM_BASE               ${cmaBase}U
 #define DMA_BUF_BYTES              ${bufferSize}U
@@ -907,7 +873,8 @@ ${plBaseDefines}
 
 TaskHandle_t xMainWorkerHandle = NULL;
 volatile uint32_t ulIrqCount = 0;
-${driverInstances}
+XScuGic xIntcInst;
+${driverDecls.join('\n')}
 
 /* Self-contained Radix-2 Cooley-Tukey Complex FFT (compiled with Cortex-A9 NEON FPU) */
 static void vRadix2ComplexFftMag(const int16_t *iq_src, float *mag_out, uint32_t n) {
@@ -966,7 +933,7 @@ void vZynqFlow_WorkerTask(void *pvParameters) {
     (void)pvParameters;
 
     while (1) {
-        ${dmaNode ? 'XAxiDma_SimpleTransfer(&xAxiDmaInst, (UINTPTR)CMA_MEM_BASE, DMA_BUF_BYTES, XAXIDMA_DEVICE_TO_DMA);' : ''}
+${plPollLines.join('\n')}
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(50));
         Xil_DCacheInvalidateRange(CMA_MEM_BASE, DMA_BUF_BYTES);
         ${
@@ -974,12 +941,22 @@ void vZynqFlow_WorkerTask(void *pvParameters) {
             ? `vRadix2ComplexFftMag((const int16_t *)CMA_MEM_BASE, work_buf, FFT_SIZE);`
             : `memcpy(work_buf, (const void *)CMA_MEM_BASE, (DMA_BUF_BYTES < sizeof(work_buf)) ? DMA_BUF_BYTES : sizeof(work_buf));`
         }
+${psStepLines.join('\n')}
     }
 }
 
 void vSetupHardware(void) {
     Xil_SetTlbAttributes(CMA_MEM_BASE, 0x14de2); // Non-cacheable Shareable DDR3 CMA pool
-${driverInitCalls}
+${plInitLines.join('\n')}
+${psInitLines.join('\n')}
+    {
+        XScuGic_Config *gicCfg = XScuGic_LookupConfig(XPAR_SCUGIC_SINGLE_DEVICE_ID);
+        if (gicCfg) {
+            XScuGic_CfgInitialize(&xIntcInst, gicCfg, gicCfg->CpuBaseAddress);
+            XScuGic_Connect(&xIntcInst, XPS_FPGA0_INT_ID, (Xil_ExceptionHandler)vPL_IRQ_F2P_Handler, NULL);
+            XScuGic_Enable(&xIntcInst, XPS_FPGA0_INT_ID);
+        }
+    }
 }
 
 int main(void) {
@@ -1242,20 +1219,17 @@ SIZE    = arm-none-eabi-size
 TARGET  = build/ebaz_freertos.elf
 
 CFLAGS  = -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard -O3 -Wall -g \\
-          -I./bsp/ps7_cortexa9_0/include -DFREERTOS_ZYNQ7010
+          -I./src -I./src/drivers -I./bsp/ps7_cortexa9_0/include -DFREERTOS_ZYNQ7010
 LDFLAGS = -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard -Wl,-T -Wl,lscript.ld -lm
 
-SRCS    = src/${projSafe}.c
-OBJS    = build/${projSafe}.o
+SRCS    = src/${projSafe}.c \$(wildcard src/drivers/*.c)
+OBJS    = \$(patsubst %.c,build/%.o,\$(notdir \$(SRCS)))
 
 all: \$(TARGET)
 
-build/${projSafe}.o: src/${projSafe}.c
+\$(TARGET): \$(SRCS)
 \t@mkdir -p build
-\t\$(CC) \$(CFLAGS) -c \$< -o \$@
-
-\$(TARGET): \$(OBJS)
-\t\$(LD) \$(LDFLAGS) \$^ -o \$@
+\t\$(CC) \$(CFLAGS) \$(SRCS) \$(LDFLAGS) -o \$@
 \t\$(SIZE) \$@
 
 bootbin: build/boot.bif
@@ -1276,6 +1250,7 @@ export function generateAllCode(
   pins: PinMapping[]
 ): CodegenBundle {
   const projSafe = sanitizeId(project.name);
+  const { driverFiles, blockBundles } = generateDriverAndBundleCollection(project, nodes, pins);
   return {
     cFilename: `${projSafe}.c`,
     cCode: generateFreeRtosC(project, nodes, pins),
@@ -1286,5 +1261,7 @@ export function generateAllCode(
     programPlJtagTcl: generateProgramPlJtagTcl(project),
     makefile: generateMakefile(project),
     verilogFiles: generateProjectVerilogFiles(nodes),
+    driverFiles,
+    blockBundles,
   };
 }

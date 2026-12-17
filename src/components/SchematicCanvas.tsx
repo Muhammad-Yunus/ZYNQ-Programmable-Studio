@@ -8,17 +8,25 @@ import {
   Subtract16Regular,
 } from '@fluentui/react-icons';
 import { BLOCK_LIBRARY, getNodeDomain, type BlockLibraryItem } from '../shared/blockTemplates';
-import type { PinPort, SchematicEdge, SchematicNode, SignalType } from '../shared/types';
+import type {
+  BlockImplementationBundle,
+  PinPort,
+  SchematicEdge,
+  SchematicNode,
+  SignalType,
+} from '../shared/types';
 
 export type CanvasToolMode = 'select' | 'wire' | 'probe';
 
 interface SchematicCanvasProps {
   nodes: SchematicNode[];
   edges: SchematicEdge[];
+  blockBundles?: BlockImplementationBundle[];
   selectedNodeId: string | null;
   selectedEdgeId: string | null;
   onSelectNode: (id: string | null) => void;
   onSelectEdge: (id: string | null) => void;
+  onInspectBlock?: (nodeId: string, focus: 'hw' | 'driver') => void;
   onNodesChange: (nextNodes: SchematicNode[], persist: boolean) => void;
   onEdgesChange: (nextEdges: SchematicEdge[]) => void;
   onDropLibraryBlock: (item: BlockLibraryItem, x: number, y: number) => void;
@@ -26,12 +34,13 @@ interface SchematicCanvasProps {
   onProbeSignal?: (label: string) => void;
 }
 
-const NODE_WIDTH = 166;
+const NODE_WIDTH = 172;
 const NODE_HEADER_H = 26;
+const NODE_FOOTER_H = 20;
 
 function getNodeHeight(node: SchematicNode): number {
   const subtitleLines = node.subtitle ? node.subtitle.split('\n').length : 0;
-  return 76 + subtitleLines * 14;
+  return 94 + subtitleLines * 14;
 }
 
 const HEADER_TONE_STYLES: Record<
@@ -81,16 +90,16 @@ function getPortPosition(node: SchematicNode, pin: PinPort): { x: number; y: num
   const count = sameSide.length || 1;
 
   if (pin.side === 'left') {
-    const startY = NODE_HEADER_H + 18;
-    const avail = Math.max(24, h - NODE_HEADER_H - 26);
+    const startY = NODE_HEADER_H + 14;
+    const avail = Math.max(22, h - NODE_HEADER_H - NODE_FOOTER_H - 22);
     const step = count > 1 ? avail / (count - 1) : 0;
-    return { x: node.x, y: node.y + (count === 1 ? NODE_HEADER_H + avail / 2 : startY + idx * step) };
+    return { x: node.x, y: node.y + (count === 1 ? NODE_HEADER_H + avail / 2 + 4 : startY + idx * step) };
   }
   if (pin.side === 'right') {
-    const startY = NODE_HEADER_H + 18;
-    const avail = Math.max(24, h - NODE_HEADER_H - 26);
+    const startY = NODE_HEADER_H + 14;
+    const avail = Math.max(22, h - NODE_HEADER_H - NODE_FOOTER_H - 22);
     const step = count > 1 ? avail / (count - 1) : 0;
-    return { x: node.x + w, y: node.y + (count === 1 ? NODE_HEADER_H + avail / 2 : startY + idx * step) };
+    return { x: node.x + w, y: node.y + (count === 1 ? NODE_HEADER_H + avail / 2 + 4 : startY + idx * step) };
   }
   if (pin.side === 'top') {
     const step = w / (count + 1);
@@ -466,16 +475,22 @@ function NodeSchematicArt({ type, category }: { type: string; category: Schemati
 export default function SchematicCanvas({
   nodes,
   edges,
+  blockBundles = [],
   selectedNodeId,
   selectedEdgeId,
   onSelectNode,
   onSelectEdge,
+  onInspectBlock,
   onNodesChange,
   onEdgesChange,
   onDropLibraryBlock,
   onRunVivadoTcl,
   onProbeSignal,
 }: SchematicCanvasProps) {
+  const bundleByNodeId = useMemo(
+    () => new Map(blockBundles.map((b) => [b.nodeId, b])),
+    [blockBundles]
+  );
   const containerRef = useRef<HTMLDivElement>(null);
   const [toolMode, setToolMode] = useState<CanvasToolMode>('select');
   const [zoom, setZoom] = useState(1);
@@ -945,6 +960,7 @@ export default function SchematicCanvas({
         {nodes.map((node) => {
           const tone = HEADER_TONE_STYLES[node.headerTone] || HEADER_TONE_STYLES.blue;
           const domain = getNodeDomain(node);
+          const bundle = bundleByNodeId.get(node.id);
           const isSelected = selectedNodeId === node.id;
           const h = getNodeHeight(node);
           const w = node.width || NODE_WIDTH;
@@ -953,6 +969,11 @@ export default function SchematicCanvas({
             <div
               key={node.id}
               onMouseDown={(e) => handleNodeMouseDown(e, node)}
+              onDoubleClick={(e) => {
+                e.stopPropagation();
+                onSelectNode(node.id);
+                onInspectBlock?.(node.id, domain === 'pl' ? 'hw' : 'driver');
+              }}
               style={{
                 position: 'absolute',
                 left: node.x,
@@ -979,8 +1000,8 @@ export default function SchematicCanvas({
                 <span
                   title={
                     domain === 'pl'
-                      ? 'PL Bitstream IP (Implemented in FPGA Fabric)'
-                      : 'PS Software Task (Implemented in ARM Cortex-A9 FreeRTOS)'
+                      ? 'PL Block: Hardware Verilog/IP + Vitis C Driver'
+                      : 'PS Software Task (ARM Cortex-A9 FreeRTOS)'
                   }
                   className={`shrink-0 px-1 py-[1px] rounded-xs text-[9px] font-mono font-bold leading-none border ${
                     domain === 'pl'
@@ -993,7 +1014,10 @@ export default function SchematicCanvas({
               </div>
 
               {/* Body */}
-              <div className="px-2 py-1.5 flex flex-col items-center justify-between h-[calc(100%-26px)] text-center">
+              <div
+                style={{ height: h - NODE_HEADER_H - NODE_FOOTER_H }}
+                className="px-2 py-1 flex flex-col items-center justify-between text-center"
+              >
                 <div className="text-[11px] font-medium text-slate-700 truncate max-w-full">
                   {node.instanceName}
                 </div>
@@ -1001,9 +1025,64 @@ export default function SchematicCanvas({
                 <NodeSchematicArt type={node.type} category={node.category} />
 
                 {node.subtitle && (
-                  <div className="text-[10.5px] leading-tight text-slate-600 whitespace-pre-line font-mono line-clamp-2">
+                  <div className="text-[10px] leading-tight text-slate-600 whitespace-pre-line font-mono line-clamp-2">
                     {node.subtitle}
                   </div>
+                )}
+              </div>
+
+              {/* Unified Packaging Footer inside each block (PL = Verilog + Vitis C; PS = FreeRTOS C) */}
+              <div
+                style={{ height: NODE_FOOTER_H }}
+                className="px-1.5 border-t border-slate-100 bg-slate-50/90 rounded-b-[4px] flex items-center justify-between gap-1"
+              >
+                {domain === 'pl' ? (
+                  <>
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSelectNode(node.id);
+                        onInspectBlock?.(node.id, 'hw');
+                      }}
+                      title={bundle?.hwSummary || 'Inspect Verilog RTL / Vivado IP'}
+                      className="px-1 py-[1px] rounded-xs bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300/80 text-[9px] font-mono font-semibold leading-none truncate"
+                    >
+                      {bundle?.hwKind === 'verilog_rtl' ? 'Verilog .v' : 'BD IP'}
+                    </button>
+                    <span className="text-[9px] text-slate-400 font-bold">+</span>
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSelectNode(node.id);
+                        onInspectBlock?.(node.id, 'driver');
+                      }}
+                      title={bundle?.driverSummary || 'Inspect PS Vitis C Driver'}
+                      className="px-1 py-[1px] rounded-xs bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 text-[9px] font-mono font-semibold leading-none truncate"
+                    >
+                      Vitis .c/.h
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSelectNode(node.id);
+                        onInspectBlock?.(node.id, 'driver');
+                      }}
+                      title={bundle?.driverSummary || 'Inspect PS FreeRTOS Task C Source'}
+                      className="px-1 py-[1px] rounded-xs bg-slate-200/80 hover:bg-slate-300/80 text-slate-900 border border-slate-300 text-[9px] font-mono font-semibold leading-none truncate"
+                    >
+                      FreeRTOS .c
+                    </button>
+                    <span className="text-[9px] font-mono text-slate-500">0 LUTs</span>
+                  </>
                 )}
               </div>
 
