@@ -25,8 +25,16 @@ function findInPath(names: string[]): string | null {
     try {
       const res = spawnSync(finder, [name], { encoding: 'utf8', shell: false });
       if (res.status === 0 && res.stdout) {
-        const firstLine = res.stdout.split(/\r?\n/).map((l) => l.trim()).find(Boolean);
-        if (firstLine && fs.existsSync(firstLine)) return firstLine;
+        const lines = res.stdout
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter((l) => Boolean(l) && fs.existsSync(l));
+        if (lines.length === 0) continue;
+        if (isWin) {
+          const winExec = lines.find((l) => /\.(exe|bat|cmd)$/i.test(l));
+          if (winExec) return winExec;
+        }
+        return lines[0];
       }
     } catch {
       // ignore missing finder
@@ -40,22 +48,34 @@ function findInXilinxRoots(subDirs: string[], binName: string): string | null {
   const ext = isWin ? '.bat' : '';
   const exeExt = isWin ? '.exe' : '';
   const roots = isWin
-    ? ['C:\\Xilinx', 'D:\\Xilinx', 'E:\\Xilinx', 'C:\\AMD', 'D:\\AMD']
+    ? ['C:\\Xilinx', 'D:\\Xilinx', 'E:\\Xilinx', 'C:\\AMD', 'D:\\AMD', 'E:\\AMD']
     : [
         '/tools/Xilinx',
+        '/tools/xilinx',
         '/opt/Xilinx',
+        '/opt/xilinx',
         '/tools/AMD',
         '/opt/AMD',
+        '/usr/local/Xilinx',
+        '/usr/local/xilinx',
         path.join(process.env.HOME || '/root', 'Xilinx'),
         path.join(process.env.HOME || '/root', 'AMD'),
       ];
 
+  for (const envDir of [process.env.XILINX_VIVADO, process.env.XILINX_VITIS]) {
+    if (envDir && fs.existsSync(envDir)) {
+      roots.unshift(path.dirname(path.dirname(envDir)));
+    }
+  }
+
   const tryBinDir = (binDir: string): string | null => {
-    const candidates = [
-      path.join(binDir, binName + ext),
-      path.join(binDir, binName + exeExt),
-      path.join(binDir, binName),
-    ];
+    const candidates = isWin
+      ? [
+          path.join(binDir, binName + ext),
+          path.join(binDir, binName + exeExt),
+          path.join(binDir, binName),
+        ]
+      : [path.join(binDir, binName)];
     for (const c of candidates) {
       if (fs.existsSync(c)) return c;
     }
@@ -194,7 +214,11 @@ function runSpawnedCommand(
   onLine: (line: string) => void
 ): Promise<number> {
   return new Promise((resolve, reject) => {
-    const child = spawn(binPath, args, {
+    const isWinBat = process.platform === 'win32' && /\.(bat|cmd)$/i.test(binPath);
+    const cmd = isWinBat ? process.env.ComSpec || 'cmd.exe' : binPath;
+    const cmdArgs = isWinBat ? ['/d', '/c', binPath, ...args] : args;
+
+    const child = spawn(cmd, cmdArgs, {
       cwd,
       shell: false,
       env: process.env,

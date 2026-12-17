@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Add16Regular,
   AutoFitWidth20Regular,
@@ -480,6 +480,10 @@ export default function SchematicCanvas({
   const [toolMode, setToolMode] = useState<CanvasToolMode>('select');
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 32, y: 36 });
+  const zoomRef = useRef(zoom);
+  const panRef = useRef(pan);
+  zoomRef.current = zoom;
+  panRef.current = pan;
 
   const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
   const dragOffsetRef = useRef({ dx: 0, dy: 0 });
@@ -509,6 +513,44 @@ export default function SchematicCanvas({
     },
     [pan, zoom]
   );
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const rect = el.getBoundingClientRect();
+      const cursorX = e.clientX - rect.left;
+      const cursorY = e.clientY - rect.top;
+
+      // Normalize wheel delta across mouse wheel & trackpad / deltaMode
+      const rawDelta =
+        e.deltaMode === 1 ? e.deltaY * 16 : e.deltaMode === 2 ? e.deltaY * 120 : e.deltaY;
+      const clampedDelta = Math.max(-180, Math.min(180, rawDelta));
+      const factor = Math.exp(-clampedDelta * 0.0018);
+
+      const prevZoom = zoomRef.current;
+      const prevPan = panRef.current;
+      const nextZoom = Math.min(2.2, Math.max(0.35, Number((prevZoom * factor).toFixed(3))));
+      if (nextZoom === prevZoom) return;
+
+      const worldX = (cursorX - prevPan.x) / prevZoom;
+      const worldY = (cursorY - prevPan.y) / prevZoom;
+      const nextPan = {
+        x: cursorX - worldX * nextZoom,
+        y: cursorY - worldY * nextZoom,
+      };
+
+      zoomRef.current = nextZoom;
+      panRef.current = nextPan;
+      setZoom(nextZoom);
+      setPan(nextPan);
+    };
+
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, []);
 
   const handleCanvasMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
     if (e.target === containerRef.current || (e.target as HTMLElement).dataset.canvasBg === 'true') {
@@ -1011,8 +1053,8 @@ export default function SchematicCanvas({
         <div className="inline-flex items-center bg-white border border-slate-200 rounded-md shadow-xs overflow-hidden w-fit">
           <button
             type="button"
-            title="Zoom Out"
-            onClick={() => setZoom((z) => Math.max(0.6, Number((z - 0.1).toFixed(2))))}
+            title="Zoom Out (or scroll down)"
+            onClick={() => setZoom((z) => Math.max(0.35, Number((z - 0.1).toFixed(2))))}
             className="px-2 py-1 text-slate-700 hover:bg-slate-100 border-r border-slate-200"
           >
             <Subtract16Regular />
@@ -1030,8 +1072,8 @@ export default function SchematicCanvas({
           </button>
           <button
             type="button"
-            title="Zoom In"
-            onClick={() => setZoom((z) => Math.min(1.6, Number((z + 0.1).toFixed(2))))}
+            title="Zoom In (or scroll up)"
+            onClick={() => setZoom((z) => Math.min(2.2, Number((z + 0.1).toFixed(2))))}
             className="px-2 py-1 text-slate-700 hover:bg-slate-100 border-l border-slate-200"
           >
             <Add16Regular />

@@ -53,9 +53,22 @@ export default function BoardPinoutPanel({
   onSavePins,
 }: BoardPinoutPanelProps) {
   const stageViewportRef = useRef<HTMLDivElement>(null);
+  const [modalViewportEl, setModalViewportEl] = useState<HTMLDivElement | null>(null);
   const [containerWidth, setContainerWidth] = useState(560);
   const [zoomFactor, setZoomFactor] = useState(1);
+  const [modalZoomFactor, setModalZoomFactor] = useState(1);
   const [zoomOpen, setZoomOpen] = useState(false);
+  const zoomFactorRef = useRef(zoomFactor);
+  zoomFactorRef.current = zoomFactor;
+  const modalZoomFactorRef = useRef(modalZoomFactor);
+  modalZoomFactorRef.current = modalZoomFactor;
+  const panDragRef = useRef<{
+    active: boolean;
+    startX: number;
+    startY: number;
+    scrollLeft: number;
+    scrollTop: number;
+  }>({ active: false, startX: 0, startY: 0, scrollLeft: 0, scrollTop: 0 });
 
   const [showAssignForm, setShowAssignForm] = useState(false);
   const [selectedPinToAdd, setSelectedPinToAdd] = useState<string>('H18');
@@ -85,6 +98,74 @@ export default function BoardPinoutPanel({
       ro.disconnect();
     };
   }, []);
+
+  useEffect(() => {
+    const el = stageViewportRef.current;
+    if (!el) return;
+
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const rawDelta =
+        e.deltaMode === 1 ? e.deltaY * 16 : e.deltaMode === 2 ? e.deltaY * 120 : e.deltaY;
+      const clampedDelta = Math.max(-180, Math.min(180, rawDelta));
+      const factor = Math.exp(-clampedDelta * 0.0018);
+
+      const prevZoom = zoomFactorRef.current;
+      const nextZoom = Math.min(2.5, Math.max(0.6, Number((prevZoom * factor).toFixed(3))));
+      if (nextZoom === prevZoom) return;
+
+      const rect = el.getBoundingClientRect();
+      const offsetX = e.clientX - rect.left;
+      const offsetY = e.clientY - rect.top;
+      const ratio = nextZoom / prevZoom;
+      const nextScrollLeft = Math.max(0, (el.scrollLeft + offsetX) * ratio - offsetX);
+      const nextScrollTop = Math.max(0, (el.scrollTop + offsetY) * ratio - offsetY);
+
+      zoomFactorRef.current = nextZoom;
+      setZoomFactor(nextZoom);
+      requestAnimationFrame(() => {
+        el.scrollLeft = nextScrollLeft;
+        el.scrollTop = nextScrollTop;
+      });
+    };
+
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, []);
+
+  useEffect(() => {
+    if (!modalViewportEl) return;
+    const el = modalViewportEl;
+
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const rawDelta =
+        e.deltaMode === 1 ? e.deltaY * 16 : e.deltaMode === 2 ? e.deltaY * 120 : e.deltaY;
+      const clampedDelta = Math.max(-180, Math.min(180, rawDelta));
+      const factor = Math.exp(-clampedDelta * 0.0018);
+
+      const prevZoom = modalZoomFactorRef.current;
+      const nextZoom = Math.min(2.4, Math.max(0.6, Number((prevZoom * factor).toFixed(3))));
+      if (nextZoom === prevZoom) return;
+
+      const rect = el.getBoundingClientRect();
+      const offsetX = e.clientX - rect.left;
+      const offsetY = e.clientY - rect.top;
+      const ratio = nextZoom / prevZoom;
+      const nextScrollLeft = Math.max(0, (el.scrollLeft + offsetX) * ratio - offsetX);
+      const nextScrollTop = Math.max(0, (el.scrollTop + offsetY) * ratio - offsetY);
+
+      modalZoomFactorRef.current = nextZoom;
+      setModalZoomFactor(nextZoom);
+      requestAnimationFrame(() => {
+        el.scrollLeft = nextScrollLeft;
+        el.scrollTop = nextScrollTop;
+      });
+    };
+
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [modalViewportEl]);
 
   const activePinMap = useMemo(() => {
     const map = new Map<string, PinMapping>();
@@ -710,8 +791,8 @@ export default function BoardPinoutPanel({
           <div className="inline-flex items-center bg-[#F8F9FB] border border-slate-200 rounded overflow-hidden">
             <button
               type="button"
-              title="Zoom Out Pinout Overlay"
-              onClick={() => setZoomFactor((z) => Math.max(0.7, Number((z - 0.15).toFixed(2))))}
+              title="Zoom Out Pinout Overlay (or scroll down)"
+              onClick={() => setZoomFactor((z) => Math.max(0.6, Number((z - 0.15).toFixed(2))))}
               className="px-1.5 py-1 text-slate-700 hover:bg-slate-200/70 border-r border-slate-200"
             >
               <Subtract16Regular />
@@ -726,8 +807,8 @@ export default function BoardPinoutPanel({
             </button>
             <button
               type="button"
-              title="Zoom In Pinout Overlay"
-              onClick={() => setZoomFactor((z) => Math.min(2.0, Number((z + 0.15).toFixed(2))))}
+              title="Zoom In Pinout Overlay (or scroll up)"
+              onClick={() => setZoomFactor((z) => Math.min(2.5, Number((z + 0.15).toFixed(2))))}
               className="px-1.5 py-1 text-slate-700 hover:bg-slate-200/70 border-l border-slate-200"
             >
               <Add16Regular />
@@ -738,17 +819,45 @@ export default function BoardPinoutPanel({
             size="small"
             appearance="outline"
             icon={<FullScreenMaximize16Regular />}
-            onClick={() => setZoomOpen(true)}
+            onClick={() => {
+              setModalZoomFactor(1);
+              setZoomOpen(true);
+            }}
           >
             Expand
           </Button>
         </div>
       </div>
 
-      {/* Proportionally Scaled Pinout Overlay Viewport */}
+      {/* Proportionally Scaled Pinout Overlay Viewport (scroll wheel zooms, drag pans) */}
       <div
         ref={stageViewportRef}
-        className="border border-slate-200 rounded-md bg-[#F8F9FB] overflow-auto p-1.5"
+        onMouseDown={(e) => {
+          if ((e.target as HTMLElement).closest('button')) return;
+          const el = stageViewportRef.current;
+          if (!el) return;
+          panDragRef.current = {
+            active: true,
+            startX: e.clientX,
+            startY: e.clientY,
+            scrollLeft: el.scrollLeft,
+            scrollTop: el.scrollTop,
+          };
+        }}
+        onMouseMove={(e) => {
+          if (!panDragRef.current.active || !stageViewportRef.current) return;
+          stageViewportRef.current.scrollLeft =
+            panDragRef.current.scrollLeft - (e.clientX - panDragRef.current.startX);
+          stageViewportRef.current.scrollTop =
+            panDragRef.current.scrollTop - (e.clientY - panDragRef.current.startY);
+        }}
+        onMouseUp={() => {
+          panDragRef.current.active = false;
+        }}
+        onMouseLeave={() => {
+          panDragRef.current.active = false;
+        }}
+        className="border border-slate-200 rounded-md bg-[#F8F9FB] overflow-auto p-1.5 cursor-grab active:cursor-grabbing"
       >
         {renderScaledOverlayStage(effectiveScale, 'inline')}
       </div>
@@ -889,9 +998,46 @@ export default function BoardPinoutPanel({
       <Dialog open={zoomOpen} onOpenChange={(_, data) => setZoomOpen(data.open)}>
         <DialogSurface style={{ maxWidth: '96vw', width: '1060px' }}>
           <DialogBody>
-            <DialogTitle>EBAZ4205 (XC7Z010-CLG400) Interactive Pin Mapping Overlay</DialogTitle>
-            <DialogContent className="overflow-auto flex justify-center bg-[#F8F9FB] p-2 rounded border border-slate-200">
-              {renderScaledOverlayStage(0.98, 'modal')}
+            <DialogTitle>
+              <div className="flex items-center justify-between gap-2">
+                <span>EBAZ4205 (XC7Z010-CLG400) Interactive Pin Mapping Overlay</span>
+                <div className="inline-flex items-center bg-[#F8F9FB] border border-slate-200 rounded overflow-hidden font-normal">
+                  <button
+                    type="button"
+                    title="Zoom Out (or scroll down)"
+                    onClick={() =>
+                      setModalZoomFactor((z) => Math.max(0.6, Number((z - 0.15).toFixed(2))))
+                    }
+                    className="px-1.5 py-1 text-slate-700 hover:bg-slate-200/70 border-r border-slate-200"
+                  >
+                    <Subtract16Regular />
+                  </button>
+                  <button
+                    type="button"
+                    title="Reset Zoom"
+                    onClick={() => setModalZoomFactor(1)}
+                    className="px-2 py-0.5 text-[11px] font-mono text-slate-700 hover:bg-slate-200/70 tabular-nums"
+                  >
+                    {Math.round(modalZoomFactor * 100)}%
+                  </button>
+                  <button
+                    type="button"
+                    title="Zoom In (or scroll up)"
+                    onClick={() =>
+                      setModalZoomFactor((z) => Math.min(2.4, Number((z + 0.15).toFixed(2))))
+                    }
+                    className="px-1.5 py-1 text-slate-700 hover:bg-slate-200/70 border-l border-slate-200"
+                  >
+                    <Add16Regular />
+                  </button>
+                </div>
+              </div>
+            </DialogTitle>
+            <DialogContent
+              ref={setModalViewportEl}
+              className="overflow-auto max-h-[78vh] flex justify-center bg-[#F8F9FB] p-2 rounded border border-slate-200"
+            >
+              {renderScaledOverlayStage(0.98 * modalZoomFactor, 'modal')}
             </DialogContent>
           </DialogBody>
         </DialogSurface>

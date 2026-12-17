@@ -47,24 +47,15 @@ if ! command -v npm >/dev/null 2>&1; then
 fi
 log_ok "npm v$(npm -v) detected"
 
-# Check native build tools required by better-sqlite3 if prebuilds aren't available
+# Warn only if native C++ toolchain is absent and prebuild fallback is needed
 MISSING_SYS_TOOLS=()
 command -v python3 >/dev/null 2>&1 || MISSING_SYS_TOOLS+=("python3")
 command -v make >/dev/null 2>&1 || MISSING_SYS_TOOLS+=("make")
 if ! command -v g++ >/dev/null 2>&1 && ! command -v clang++ >/dev/null 2>&1; then
   MISSING_SYS_TOOLS+=("g++")
 fi
-
 if [ "${#MISSING_SYS_TOOLS[@]}" -gt 0 ]; then
-  log_warn "Missing native build tools (${MISSING_SYS_TOOLS[*]}). Checking package manager..."
-  if command -v apt-get >/dev/null 2>&1 && [ "$(id -u)" -eq 0 ]; then
-    apt-get update -qq && apt-get install -y -qq build-essential python3 openssh-client
-  elif command -v apt-get >/dev/null 2>&1 && command -v sudo >/dev/null 2>&1; then
-    log_info "Installing build-essential python3 openssh-client via sudo..."
-    sudo apt-get update -qq && sudo apt-get install -y -qq build-essential python3 openssh-client || true
-  else
-    log_warn "If better-sqlite3 native build fails, install: ${MISSING_SYS_TOOLS[*]}"
-  fi
+  log_warn "Optional native build tools not in PATH (${MISSING_SYS_TOOLS[*]}). Prebuilt better-sqlite3 will be used if available."
 fi
 
 # ------------------------------------------------------------------------------
@@ -92,21 +83,22 @@ npx drizzle-kit push --force >/dev/null 2>&1 || npx tsx -e "import './server/db/
 log_ok "Database directory and schema ready (data/zynqflow.db)"
 
 # ------------------------------------------------------------------------------
-# 4. Auto-discover Xilinx Vivado, Vitis (xsct, vitis, bootgen) & arm-none-eabi-gcc
+# 4. Dynamically discover existing Xilinx Vivado, Vitis (xsct, vitis, bootgen)
+#    (Discovery only — never downloads or installs Xilinx tools)
 # ------------------------------------------------------------------------------
-log_info "Scanning host machine for Xilinx Vivado & Vitis installations..."
+log_info "Dynamically scanning host machine for existing Xilinx Vivado & Vitis (discovery only)..."
 
 SEARCH_ROOTS=(
   "/tools/Xilinx"
+  "/tools/xilinx"
   "/opt/Xilinx"
+  "/opt/xilinx"
   "/tools/AMD"
   "/opt/AMD"
   "/usr/local/Xilinx"
+  "/usr/local/xilinx"
   "$HOME/Xilinx"
   "$HOME/AMD"
-  "/mnt/c/Xilinx"
-  "/mnt/d/Xilinx"
-  "/mnt/c/AMD"
 )
 
 # Also inspect XILINX_VIVADO / XILINX_VITIS if user already sourced settings64.sh
@@ -122,7 +114,7 @@ discover_xilinx_tool() {
   shift
   local products=("$@")
 
-  # 1. PATH first
+  # 1. Active PATH first
   if command -v "$bin_name" >/dev/null 2>&1; then
     command -v "$bin_name"
     return 0
@@ -137,17 +129,17 @@ discover_xilinx_tool() {
       if [ -d "$root/$prod" ]; then
         while IFS= read -r hit; do
           [ -x "$hit" ] && candidates+=("$hit")
-        done < <(find "$root/$prod" -maxdepth 3 -type f \( -name "$bin_name" -o -name "${bin_name}.bat" \) -path "*/bin/*" 2>/dev/null || true)
+        done < <(find "$root/$prod" -maxdepth 3 -type f -name "$bin_name" -path "*/bin/*" 2>/dev/null || true)
       fi
       # Unified: <root>/<ver>/<Product>/bin/<bin_name>
       while IFS= read -r hit; do
         [ -x "$hit" ] && candidates+=("$hit")
-      done < <(find "$root" -maxdepth 4 -type f \( -name "$bin_name" -o -name "${bin_name}.bat" \) -path "*/$prod/bin/*" 2>/dev/null || true)
+      done < <(find "$root" -maxdepth 4 -type f -name "$bin_name" -path "*/$prod/bin/*" 2>/dev/null || true)
     done
   done
 
   if [ "${#candidates[@]}" -gt 0 ]; then
-    # Pick highest version lexicographically
+    # Pick highest version dynamically
     printf '%s\n' "${candidates[@]}" | sort -Vr | head -n 1
     return 0
   fi

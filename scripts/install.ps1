@@ -54,19 +54,21 @@ if ($LASTEXITCODE -ne 0) {
 }
 Write-Host "[OK]   Database ready (data\zynqflow.db)" -ForegroundColor Green
 
-# 4. Auto-discover Xilinx Vivado / Vitis / XSCT / Bootgen / ARM GCC
-Write-Host "[INFO] Scanning local drives for Xilinx Vivado & Vitis..." -ForegroundColor Blue
+# 4. Dynamically discover existing Xilinx Vivado / Vitis / XSCT / Bootgen (discovery only)
+Write-Host "[INFO] Dynamically scanning local drives for existing Xilinx Vivado & Vitis (discovery only)..." -ForegroundColor Blue
 
-$SearchRoots = @("C:\Xilinx", "D:\Xilinx", "E:\Xilinx", "C:\AMD", "D:\AMD")
+$SearchRoots = @("C:\Xilinx", "D:\Xilinx", "E:\Xilinx", "C:\AMD", "D:\AMD", "E:\AMD")
 if ($env:XILINX_VIVADO) { $SearchRoots = @((Split-Path (Split-Path $env:XILINX_VIVADO -Parent) -Parent)) + $SearchRoots }
 if ($env:XILINX_VITIS)  { $SearchRoots = @((Split-Path (Split-Path $env:XILINX_VITIS -Parent) -Parent)) + $SearchRoots }
 
 function Find-XilinxTool {
   param([string]$BinName, [string[]]$Products)
 
-  $cmd = Get-Command $BinName -ErrorAction SilentlyContinue
-  if ($cmd -and (Test-Path $cmd.Source)) {
-    return $cmd.Source
+  foreach ($candName in @("$BinName.bat", "$BinName.exe", $BinName)) {
+    $cmd = Get-Command $candName -ErrorAction SilentlyContinue
+    if ($cmd -and $cmd.Source -and (Test-Path $cmd.Source)) {
+      if ($cmd.Source -match "\.(bat|exe|cmd)$") { return $cmd.Source }
+    }
   }
 
   $found = @()
