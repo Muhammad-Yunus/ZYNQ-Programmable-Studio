@@ -2,6 +2,7 @@ import { eq } from 'drizzle-orm';
 import { db } from './index';
 import { buildRuns, pinMappings, projectGraphs, projects } from './schema';
 import { getBlockLibraryItem, getNodeDomain } from '../../src/shared/blockTemplates';
+import { getExternalPinSpec } from '../../src/shared/ioPinSpecs';
 import { PRESET_PROJECTS, getPresetByKey } from '../../src/shared/presetProjects';
 import type { SchematicEdge, SchematicNode } from '../../src/shared/types';
 
@@ -77,7 +78,7 @@ export function buildTemplateGraph(template: string): {
         },
         {
           nodeId: 'gpio_led_1',
-          signalName: 'LED_Green (Status)',
+          signalName: 'GPIO_0',
           ebazPin: 'W13',
           headerGroup: 'LED',
           ioStandard: 'LVCMOS33',
@@ -144,15 +145,51 @@ export async function seedDatabaseIfEmpty() {
           nextConfig.ioStandard = 'LVCMOS33';
           nodeChanged = true;
         }
-        const nextSubtitle =
+        if (n.type === 'adc_capture' && lib) {
+          if (typeof nextConfig.pinAssignment === 'string' && /LVDS/i.test(nextConfig.pinAssignment)) {
+            nextConfig.pinAssignment = lib.defaultConfig.pinAssignment;
+            nodeChanged = true;
+          }
+        }
+        let nextSubtitle =
           typeof n.subtitle === 'string' && n.subtitle.includes('0x18000000')
             ? n.subtitle.replace(/0x18000000/g, '0x08000000')
             : n.subtitle;
+        if (
+          lib &&
+          typeof nextSubtitle === 'string' &&
+          (/LVDS/i.test(nextSubtitle) || n.type === 'adc_capture' || n.type === 'dac_tx_lvds' || n.type === 'tdm_audio' || n.type === 'dvp_cam')
+        ) {
+          if (nextSubtitle !== lib.defaultSubtitle) {
+            nextSubtitle = lib.defaultSubtitle;
+            nodeChanged = true;
+          }
+        }
+        let nextLabel = n.label;
+        if (lib && n.type === 'adc_capture' && n.label !== lib.defaultLabel && /ADC/i.test(n.label)) {
+          nextLabel = lib.defaultLabel;
+          nodeChanged = true;
+        }
+        let nextPins = n.pins;
+        if (lib && Array.isArray(n.pins)) {
+          const defLabelById = new Map(lib.defaultPins.map((dp) => [dp.id, dp.label]));
+          const pinsNeedSync = n.pins.some((p) => {
+            const targetLabel = defLabelById.get(p.id);
+            return Boolean(targetLabel && targetLabel !== p.label && (/LVDS|DDR|DAC|PDM|TDM|DVP|TMDS|I2S|PWM|GPIO/i.test(p.label) || n.type === 'adc_capture' || n.type === 'dac_tx_lvds' || n.type === 'tdm_audio' || n.type === 'dvp_cam' || n.type === 'pdm_mic' || n.type === 'adc_dual_ddr'));
+          });
+          if (pinsNeedSync) {
+            nextPins = n.pins.map((p) => {
+              const targetLabel = defLabelById.get(p.id);
+              return targetLabel ? { ...p, label: targetLabel } : p;
+            });
+            nodeChanged = true;
+          }
+        }
         if (nextSubtitle !== n.subtitle) nodeChanged = true;
 
         if (nodeChanged) {
           changed = true;
-          return { ...n, domain, vlnv, subtitle: nextSubtitle, config: nextConfig };
+          return { ...n, domain, vlnv, label: nextLabel, subtitle: nextSubtitle, config: nextConfig, pins: nextPins };
         }
         return n;
       });
@@ -184,6 +221,65 @@ export async function seedDatabaseIfEmpty() {
   for (const pm of allPins) {
     if (pm.ioStandard === 'LVDS_25') {
       db.update(pinMappings).set({ ioStandard: 'LVCMOS33' }).where(eq(pinMappings.id, pm.id)).run();
+    }
+  }
+
+  // Upgrade existing seeded preset projects whose stored pins predate full multi-pin hardware specs
+  const presetByName = new Map(PRESET_PROJECTS.map((pr) => [pr.name, pr]));
+  for (const proj of existingProjects) {
+    const preset = presetByName.get(proj.name);
+    if (!preset) continue;
+
+    if (proj.description !== preset.description) {
+      db.update(projects)
+        .set({ description: preset.description })
+        .where(eq(projects.id, proj.id))
+        .run();
+    }
+
+    const graphRow = existingGraphs.find((g) => g.projectId === proj.id);
+    const currentPins = db.select().from(pinMappings).where(eq(pinMappings.projectId, proj.id)).all();
+    let needsPinUpgrade = false;
+
+    // Check for duplicate physical pins or mismatched multi-pin I/O counts on preset nodes
+    const seenPhys = new Set<string>();
+    for (const pm of currentPins) {
+      const up = pm.ebazPin.toUpperCase();
+      if (seenPhys.has(up)) {
+        needsPinUpgrade = true;
+        break;
+      }
+      seenPhys.add(up);
+    }
+
+    if (!needsPinUpgrade && graphRow) {
+      try {
+        const graphNodes: SchematicNode[] = JSON.parse(graphRow.nodesJson);
+        for (const gn of graphNodes) {
+          const spec = getExternalPinSpec(gn.type);
+          if (spec.mode === 'pl_pins' || spec.mode === 'ps_fixed_mio') {
+            const mapped = currentPins.filter((p) => p.nodeId === gn.id);
+            if (mapped.length < spec.slots.length) {
+              needsPinUpgrade = true;
+              break;
+            }
+          }
+        }
+      } catch {
+        // ignore JSON parse error
+      }
+    }
+
+    if (needsPinUpgrade) {
+      db.delete(pinMappings).where(eq(pinMappings.projectId, proj.id)).run();
+      for (const pin of preset.pins) {
+        db.insert(pinMappings)
+          .values({
+            projectId: proj.id,
+            ...pin,
+          })
+          .run();
+      }
     }
   }
 

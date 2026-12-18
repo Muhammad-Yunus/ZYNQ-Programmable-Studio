@@ -38,8 +38,8 @@ Design PL bitstreams, wire AXI-Stream/MM & FreeRTOS PS tasks with smooth Bezier 
 
 ![ZYNQ Programmable Studio Main Workspace](docs/studio-main.png)
 
-### Code Generation & Workspace Explorer (`src/*.c`, `design_1.tcl`, `ebaz4205.xdc`, `vitis_build.tcl`, `program_pl_jtag.tcl`, `flash_jtag.tcl`)
-> Split view featuring live generated FreeRTOS C firmware, Vivado TCL block designs, XDC constraints, Vitis XSCT scripts, and Xilinx JTAG deployment scripts.
+### Code Generation & Workspace Explorer (`rtl/*.v`, `src/*.c`, `src/drivers/*`, `design_1.tcl`, `ebaz4205.xdc`, `vitis_build.tcl`, `program_pl_jtag.tcl`, `flash_jtag.tcl`)
+> Split view featuring live generated FreeRTOS C firmware, per-block PL Verilog & Vitis C drivers, Vivado TCL block designs, XDC constraints, and Xilinx JTAG scripts.
 
 ![ZYNQ Programmable Studio Code & RTL View](docs/studio-code-view.png)
 

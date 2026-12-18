@@ -16,6 +16,7 @@ import StudioShell, { type RailSection, type ViewMode } from '../components/Stud
 import TargetSettingsPanel from '../components/TargetSettingsPanel';
 import TerminalPanel, { type TerminalTab } from '../components/TerminalPanel';
 import { createNodeFromLibrary, type BlockLibraryItem } from '../shared/blockTemplates';
+import { buildDefaultPinsForNode } from '../shared/ioPinSpecs';
 import type {
   BuildRunRecord,
   CodegenBundle,
@@ -179,6 +180,19 @@ export default function StudioEditor() {
     [projectId]
   );
 
+  const handleSavePins = useCallback(
+    async (nextPins: PinMapping[]) => {
+      const res = await api.savePins(projectId, nextPins);
+      setPins(res.pins);
+      setCodegen(res.codegen);
+      setOutputNotes((prev) => [
+        ...prev,
+        `[${new Date().toLocaleTimeString()}] Updated EBAZ4205 XDC constraints (${res.pins.length} active pins).`,
+      ]);
+    },
+    [projectId]
+  );
+
   const handleNodesChange = useCallback(
     (nextNodes: SchematicNode[], shouldPersist: boolean) => {
       setNodes(nextNodes);
@@ -190,10 +204,22 @@ export default function StudioEditor() {
         if (validEdges.length !== edges.length) {
           setEdges(validEdges);
         }
-        void persistGraph(nextNodes, validEdges);
+        const remainingPins = pins.filter(
+          (p) => p.nodeId === 'board_io' || nodeIds.has(p.nodeId)
+        );
+        const pinsRemoved = remainingPins.length !== pins.length;
+        if (pinsRemoved) {
+          setPins(remainingPins);
+        }
+        void persistGraph(nextNodes, validEdges).then(() => {
+          if (pinsRemoved) {
+            return handleSavePins(remainingPins);
+          }
+          return undefined;
+        });
       }
     },
-    [edges, persistGraph]
+    [edges, handleSavePins, persistGraph, pins]
   );
 
   const handleEdgesChange = useCallback(
@@ -210,15 +236,27 @@ export default function StudioEditor() {
       const posY = y ?? 120 + (nodes.length % 3) * 48;
       const newNode = createNodeFromLibrary(item, nodes, posX, posY);
       const nextNodes = [...nodes, newNode];
+      const newNodePins = buildDefaultPinsForNode(newNode, pins, projectId, nextNodes);
+      const nextPins = newNodePins.length > 0 ? [...pins, ...newNodePins] : pins;
       setNodes(nextNodes);
+      if (newNodePins.length > 0) {
+        setPins(nextPins);
+      }
       setSelectedNodeId(newNode.id);
-      void persistGraph(nextNodes, edges);
+      void persistGraph(nextNodes, edges).then(() => {
+        if (newNodePins.length > 0) {
+          return handleSavePins(nextPins);
+        }
+        return undefined;
+      });
       setOutputNotes((prev) => [
         ...prev,
-        `[${new Date().toLocaleTimeString()}] Added ${newNode.label} (${newNode.instanceName}) to schematic.`,
+        `[${new Date().toLocaleTimeString()}] Added ${newNode.label} (${newNode.instanceName})${
+          newNodePins.length > 0 ? ` with ${newNodePins.length} EBAZ4205 pin(s)` : ''
+        } to schematic.`,
       ]);
     },
-    [edges, nodes, persistGraph]
+    [edges, handleSavePins, nodes, persistGraph, pins, projectId]
   );
 
   const handleUpdateSelectedNode = useCallback(
@@ -230,27 +268,19 @@ export default function StudioEditor() {
     [edges, nodes, schedulePersistGraph]
   );
 
-  const handleSavePins = useCallback(
-    async (nextPins: PinMapping[]) => {
-      const res = await api.savePins(projectId, nextPins);
-      setPins(res.pins);
-      setCodegen(res.codegen);
-      setOutputNotes((prev) => [
-        ...prev,
-        `[${new Date().toLocaleTimeString()}] Updated EBAZ4205 XDC constraints (${res.pins.length} active pins).`,
-      ]);
-    },
-    [projectId]
-  );
-
-  const handleAssignNodePin = useCallback(
-    async (mapping: PinMapping) => {
-      const filtered = pins.filter(
-        (p) =>
-          p.nodeId !== mapping.nodeId &&
-          p.ebazPin.toUpperCase() !== mapping.ebazPin.toUpperCase()
+  const handleSaveNodePins = useCallback(
+    async (nodeId: string, nextNodePins: PinMapping[]) => {
+      const claimedPhys = new Set(
+        nextNodePins
+          .filter((p) => !/^MIO/i.test(p.ebazPin))
+          .map((p) => p.ebazPin.toUpperCase())
       );
-      await handleSavePins([...filtered, mapping]);
+      const otherPins = pins.filter(
+        (p) =>
+          p.nodeId !== nodeId &&
+          (/^MIO/i.test(p.ebazPin) || !claimedPhys.has(p.ebazPin.toUpperCase()))
+      );
+      await handleSavePins([...otherPins, ...nextNodePins]);
     },
     [handleSavePins, pins]
   );
@@ -659,11 +689,12 @@ export default function StudioEditor() {
                   <PropertiesPanel
                     node={selectedNode}
                     pins={pins}
+                    allNodes={nodes}
                     projectId={project.id}
                     bundle={selectedBlockBundle}
                     requestedSubTab={requestedInspectorTab}
                     onUpdateNode={handleUpdateSelectedNode}
-                    onAssignNodePin={handleAssignNodePin}
+                    onSaveNodePins={handleSaveNodePins}
                     onOpenCodeFile={handleOpenCodeFile}
                   />
                 )}
@@ -702,11 +733,12 @@ export default function StudioEditor() {
                       <PropertiesPanel
                         node={selectedNode}
                         pins={pins}
+                        allNodes={nodes}
                         projectId={project.id}
                         bundle={selectedBlockBundle}
                         requestedSubTab={requestedInspectorTab}
                         onUpdateNode={handleUpdateSelectedNode}
-                        onAssignNodePin={handleAssignNodePin}
+                        onSaveNodePins={handleSaveNodePins}
                         onOpenCodeFile={handleOpenCodeFile}
                       />
                     </div>

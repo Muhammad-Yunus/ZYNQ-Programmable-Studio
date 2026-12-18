@@ -1,5 +1,6 @@
 import { getBlockLibraryItem } from './blockTemplates';
-import type { HeaderGroup, ProjectStatus, SchematicEdge, SchematicNode } from './types';
+import { buildDefaultPinsForNode } from './ioPinSpecs';
+import type { HeaderGroup, PinMapping, ProjectStatus, SchematicEdge, SchematicNode } from './types';
 
 export interface PresetPinDef {
   nodeId: string;
@@ -8,6 +9,37 @@ export interface PresetPinDef {
   headerGroup: HeaderGroup;
   ioStandard: string;
   direction: 'in' | 'out' | 'inout';
+}
+
+function buildPresetPins(
+  nodes: SchematicNode[],
+  overrides: Record<string, PresetPinDef[]> = {}
+): PresetPinDef[] {
+  const result: PresetPinDef[] = [];
+  const acc: PinMapping[] = [];
+  for (const node of nodes) {
+    if (overrides[node.id]) {
+      for (const p of overrides[node.id]) {
+        result.push(p);
+        acc.push({ projectId: 0, ...p });
+      }
+      continue;
+    }
+    const generated = buildDefaultPinsForNode(node, acc, 0, nodes);
+    for (const p of generated) {
+      const def: PresetPinDef = {
+        nodeId: p.nodeId,
+        signalName: p.signalName,
+        ebazPin: p.ebazPin,
+        headerGroup: p.headerGroup,
+        ioStandard: p.ioStandard,
+        direction: p.direction,
+      };
+      result.push(def);
+      acc.push(p);
+    }
+  }
+  return result;
 }
 
 export interface PresetProjectSpec {
@@ -69,14 +101,24 @@ function edge(
   return { id, source, sourceHandle, target, targetHandle, signalType, label };
 }
 
+function definePreset(
+  spec: Omit<PresetProjectSpec, 'pins'> & { pinOverrides?: Record<string, PresetPinDef[]> }
+): PresetProjectSpec {
+  const { pinOverrides, ...rest } = spec;
+  return {
+    ...rest,
+    pins: buildPresetPins(spec.nodes, pinOverrides ?? {}),
+  };
+}
+
 export const PRESET_PROJECTS: PresetProjectSpec[] = [
   // 1. adc_fft_accel (Canonical Reference Design)
-  {
+  definePreset({
     key: 'adc_fft',
     name: 'adc_fft_accel',
     title: '01. ADC + FIR + AXI DMA + NEON FFT',
     description:
-      '125 MSPS LVDS ADC capture with 128-tap PL FIR filter, Scatter-Gather AXI DMA, and 4096-pt ARM NEON Complex FFT under FreeRTOS.',
+      '12-bit AD9226 Parallel CMOS ADC capture (12x data + CLK + OTR) with 128-tap PL FIR filter, Scatter-Gather AXI DMA, and 4096-pt ARM NEON Complex FFT under FreeRTOS.',
     status: 'deployed',
     clockFreqMhz: 50,
     sshHost: '192.168.1.100',
@@ -106,16 +148,15 @@ export const PRESET_PROJECTS: PresetProjectSpec[] = [
       edge('e9', 'axi_dma_0', 's2mm_introut', 'ps_fft_neon', 'irq_in', 'irq', 'IRQ_F2P[0]'),
       edge('e10', 'ps_fft_neon', 'out_mag', 'telemetry_sink', 'in_stream', 'axi_mm'),
     ],
-    pins: [
-      { nodeId: 'pl_xtal_50mhz', signalName: 'PL_XTAL_50MHz (Clock)', ebazPin: 'N18', headerGroup: 'PL_XTAL', ioStandard: 'LVCMOS33', direction: 'in' },
-      { nodeId: 'adc_capture_ip', signalName: 'DATA1_LVDS_P (ADC In)', ebazPin: 'F19', headerGroup: 'DATA1', ioStandard: 'LVCMOS33', direction: 'in' },
-      { nodeId: 'adc_capture_ip', signalName: 'DATA1_LVDS_N (ADC In)', ebazPin: 'F20', headerGroup: 'DATA1', ioStandard: 'LVCMOS33', direction: 'in' },
-      { nodeId: 'telemetry_sink', signalName: 'LED_Green (Status)', ebazPin: 'W13', headerGroup: 'LED', ioStandard: 'LVCMOS33', direction: 'out' },
-    ],
-  },
+    pinOverrides: {
+      telemetry_sink: [
+        { nodeId: 'telemetry_sink', signalName: 'LED_Green (Status)', ebazPin: 'W13', headerGroup: 'LED', ioStandard: 'LVCMOS33', direction: 'out' },
+      ],
+    },
+  }),
 
   // 2. motor_pwm_pid
-  {
+  definePreset({
     key: 'motor_pwm_pid',
     name: 'motor_pwm_pid',
     title: '02. 3-Phase PWM & FreeRTOS PID Control',
@@ -140,18 +181,19 @@ export const PRESET_PROJECTS: PresetProjectSpec[] = [
       edge('me4', 'm_pid', 'cmd_out', 'm_pwm', 'duty_in', 'control'),
       edge('me5', 'm_pid', 'cmd_out', 'm_sink', 'in_stream', 'axi_mm'),
     ],
-    pins: [
-      { nodeId: 'm_clk', signalName: 'PL_XTAL_50MHz', ebazPin: 'N18', headerGroup: 'PL_XTAL', ioStandard: 'LVCMOS33', direction: 'in' },
-      { nodeId: 'm_gpio', signalName: 'QDEC_PhaseA', ebazPin: 'M20', headerGroup: 'DATA2', ioStandard: 'LVCMOS33', direction: 'in' },
-      { nodeId: 'm_gpio', signalName: 'QDEC_PhaseB', ebazPin: 'M18', headerGroup: 'DATA2', ioStandard: 'LVCMOS33', direction: 'in' },
-      { nodeId: 'm_pwm', signalName: 'PWM_CH0_H', ebazPin: 'L16', headerGroup: 'DATA2', ioStandard: 'LVCMOS33', direction: 'out' },
-      { nodeId: 'm_pwm', signalName: 'PWM_CH1_L', ebazPin: 'K19', headerGroup: 'DATA2', ioStandard: 'LVCMOS33', direction: 'out' },
-      { nodeId: 'm_pwm', signalName: 'LED_Green (Armed)', ebazPin: 'W13', headerGroup: 'LED', ioStandard: 'LVCMOS33', direction: 'out' },
-    ],
-  },
+    pinOverrides: {
+      m_gpio: [
+        { nodeId: 'm_gpio', signalName: 'GPIO_0', ebazPin: 'M20', headerGroup: 'DATA2', ioStandard: 'LVCMOS33', direction: 'in' },
+        { nodeId: 'm_gpio', signalName: 'GPIO_1', ebazPin: 'M18', headerGroup: 'DATA2', ioStandard: 'LVCMOS33', direction: 'in' },
+      ],
+      m_sink: [
+        { nodeId: 'm_sink', signalName: 'LED_Green (Armed)', ebazPin: 'W13', headerGroup: 'LED', ioStandard: 'LVCMOS33', direction: 'out' },
+      ],
+    },
+  }),
 
   // 3. dual_uart_logger
-  {
+  definePreset({
     key: 'dual_uart_logger',
     name: 'dual_uart_logger',
     title: '03. Dual PL UARTLite + MicroSD FatFs Logger',
@@ -176,22 +218,20 @@ export const PRESET_PROJECTS: PresetProjectSpec[] = [
       edge('ue4', 'u_dma', 'm_axi_s2mm', 'u_sd', 'data_in', 'axi_mm'),
       edge('ue5', 'u_dma', 'm_axi_s2mm', 'u_sink', 'in_stream', 'axi_mm'),
     ],
-    pins: [
-      { nodeId: 'u_clk', signalName: 'PL_XTAL_50MHz', ebazPin: 'N18', headerGroup: 'PL_XTAL', ioStandard: 'LVCMOS33', direction: 'in' },
-      { nodeId: 'u_uart', signalName: 'UART0_RX', ebazPin: 'V20', headerGroup: 'DATA3', ioStandard: 'LVCMOS33', direction: 'in' },
-      { nodeId: 'u_uart', signalName: 'UART0_TX', ebazPin: 'U20', headerGroup: 'DATA3', ioStandard: 'LVCMOS33', direction: 'out' },
-      { nodeId: 'u_sd', signalName: 'SD_CLK', ebazPin: 'MIO40', headerGroup: 'SD', ioStandard: 'LVCMOS33', direction: 'out' },
-      { nodeId: 'u_sink', signalName: 'LED_Red (Write)', ebazPin: 'W14', headerGroup: 'LED', ioStandard: 'LVCMOS33', direction: 'out' },
-    ],
-  },
+    pinOverrides: {
+      u_sink: [
+        { nodeId: 'u_sink', signalName: 'LED_Red (Write)', ebazPin: 'W14', headerGroup: 'LED', ioStandard: 'LVCMOS33', direction: 'out' },
+      ],
+    },
+  }),
 
   // 4. sdr_hf_ddc_receiver
-  {
+  definePreset({
     key: 'sdr_hf_ddc',
     name: 'sdr_hf_ddc_receiver',
     title: '04. HF SDR DDC Receiver (NCO + CIC + PS Demod)',
     description:
-      'Direct-sampling 125 MSPS HF SDR receiver using PL DDS NCO, SDR DDC channelizer, CIC decimator, AXI DMA, and FreeRTOS FM/SSB demodulator.',
+      '12-bit AD9226 Parallel CMOS ADC direct-sampling HF SDR receiver using PL DDS NCO, SDR DDC channelizer, CIC decimator, AXI DMA, and FreeRTOS FM/SSB demodulator.',
     status: 'bitstream_ready',
     clockFreqMhz: 50,
     sshHost: '192.168.1.103',
@@ -215,20 +255,15 @@ export const PRESET_PROJECTS: PresetProjectSpec[] = [
       edge('e4_6', 's4_dma', 'm_axi_s2mm', 's4_cma', 's_axi_hp0', 'axi_mm'),
       edge('e4_7', 's4_cma', 'dma_out', 's4_ps', 'iq_in', 'axi_mm'),
     ],
-    pins: [
-      { nodeId: 's4_clk', signalName: 'PL_XTAL_50MHz', ebazPin: 'N18', headerGroup: 'PL_XTAL', ioStandard: 'LVCMOS33', direction: 'in' },
-      { nodeId: 's4_adc', signalName: 'RF_ADC_P', ebazPin: 'F19', headerGroup: 'DATA1', ioStandard: 'LVCMOS33', direction: 'in' },
-      { nodeId: 's4_adc', signalName: 'RF_ADC_N', ebazPin: 'F20', headerGroup: 'DATA1', ioStandard: 'LVCMOS33', direction: 'in' },
-    ],
-  },
+  }),
 
   // 5. sdr_qpsk_transceiver
-  {
+  definePreset({
     key: 'sdr_qpsk_txrx',
     name: 'sdr_qpsk_transceiver',
     title: '05. QPSK SDR Modem (Costas + Viterbi + DUC/DAC)',
     description:
-      'Full PL QPSK modem featuring Costas carrier recovery, QAM/PSK soft slicer, Viterbi FEC decoder, AGC, DUC upconverter, and ODDR DAC output.',
+      'Full PL QPSK modem featuring Costas carrier recovery, QAM/PSK soft slicer, Viterbi FEC decoder, AGC, DUC upconverter, and 14-bit ODDR DAC output.',
     status: 'draft',
     clockFreqMhz: 125,
     sshHost: '192.168.1.104',
@@ -251,14 +286,10 @@ export const PRESET_PROJECTS: PresetProjectSpec[] = [
       edge('e5_5', 's5_duc', 'rf_out', 's5_dac', 's_axis', 'axi_stream'),
       edge('e5_6', 's5_vit', 'bits_out', 's5_ps', 'iq_in', 'axi_mm'),
     ],
-    pins: [
-      { nodeId: 's5_mmcm', signalName: 'PL_XTAL_50MHz', ebazPin: 'N18', headerGroup: 'PL_XTAL', ioStandard: 'LVCMOS33', direction: 'in' },
-      { nodeId: 's5_dac', signalName: 'DAC_TX_D0', ebazPin: 'D20', headerGroup: 'DATA1', ioStandard: 'LVCMOS33', direction: 'out' },
-    ],
-  },
+  }),
 
   // 6. audio_i2s_dsp_mixer
-  {
+  definePreset({
     key: 'audio_i2s_mixer',
     name: 'audio_i2s_dsp_mixer',
     title: '06. Hi-Fi I2S Audio Mixer & Biquad IIR EQ',
@@ -283,15 +314,10 @@ export const PRESET_PROJECTS: PresetProjectSpec[] = [
       edge('e6_4', 'a6_iir', 'm_axis', 'a6_tx', 's_axis', 'axi_stream'),
       edge('e6_5', 'a6_iir', 'm_axis', 'a6_ps', 'pcm_in', 'axi_mm'),
     ],
-    pins: [
-      { nodeId: 'a6_rx', signalName: 'I2S_RX_DATA', ebazPin: 'M20', headerGroup: 'DATA2', ioStandard: 'LVCMOS33', direction: 'in' },
-      { nodeId: 'a6_tx', signalName: 'I2S_TX_DATA', ebazPin: 'M18', headerGroup: 'DATA2', ioStandard: 'LVCMOS33', direction: 'out' },
-      { nodeId: 'a6_mmcm', signalName: 'PL_XTAL_50MHz', ebazPin: 'N18', headerGroup: 'PL_XTAL', ioStandard: 'LVCMOS33', direction: 'in' },
-    ],
-  },
+  }),
 
   // 7. mems_pdm_beamformer
-  {
+  definePreset({
     key: 'mems_pdm_beamformer',
     name: 'mems_pdm_beamformer',
     title: '07. MEMS PDM Mic Array & TDM Beamformer',
@@ -318,14 +344,10 @@ export const PRESET_PROJECTS: PresetProjectSpec[] = [
       edge('e7_5', 'a7_dma', 'm_axi_s2mm', 'a7_cma', 's_axi_hp0', 'axi_mm'),
       edge('e7_6', 'a7_cma', 'dma_out', 'a7_ps', 'pcm_in', 'axi_mm'),
     ],
-    pins: [
-      { nodeId: 'a7_pdm', signalName: 'PDM_MIC_DATA', ebazPin: 'K19', headerGroup: 'DATA2', ioStandard: 'LVCMOS33', direction: 'in' },
-      { nodeId: 'a7_tdm', signalName: 'TDM_FSYNC', ebazPin: 'L16', headerGroup: 'DATA2', ioStandard: 'LVCMOS33', direction: 'out' },
-    ],
-  },
+  }),
 
   // 8. hdmi_pattern_colorbar
-  {
+  definePreset({
     key: 'hdmi_colorbar',
     name: 'hdmi_pattern_colorbar',
     title: '08. HDMI 720p60 Framebuffer & TMDS Output',
@@ -349,20 +371,15 @@ export const PRESET_PROJECTS: PresetProjectSpec[] = [
       edge('e8_3', 'v8_vdma', 'm_axis_mm2s', 'v8_vga', 's_axis', 'axi_stream'),
       edge('e8_4', 'v8_vga', 'vid_out', 'v8_hdmi', 'vid_in', 'axi_stream'),
     ],
-    pins: [
-      { nodeId: 'v8_mmcm', signalName: 'PL_XTAL_50MHz', ebazPin: 'N18', headerGroup: 'PL_XTAL', ioStandard: 'LVCMOS33', direction: 'in' },
-      { nodeId: 'v8_hdmi', signalName: 'HDMI_TMDS_D2P', ebazPin: 'V20', headerGroup: 'DATA3', ioStandard: 'LVCMOS33', direction: 'out' },
-      { nodeId: 'v8_hdmi', signalName: 'HDMI_TMDS_D2N', ebazPin: 'U19', headerGroup: 'DATA3', ioStandard: 'LVCMOS33', direction: 'out' },
-    ],
-  },
+  }),
 
   // 9. hdmi_sobel_vision
-  {
+  definePreset({
     key: 'hdmi_sobel_vision',
     name: 'hdmi_sobel_vision',
     title: '09. DVP Camera + Sobel Edge + HDMI Pipeline',
     description:
-      'Real-time OV5640 DVP camera capture on DATA1 -> Color Space Converter -> HLS 3x3 Sobel Edge filter -> AXI VDMA -> HDMI out.',
+      'Real-time OV5640/OV7670 8-bit DVP camera capture on DATA1 (D[7:0], PCLK, VSYNC, HREF, XCLK) -> Color Space Converter -> HLS 3x3 Sobel Edge filter -> AXI VDMA -> HDMI out.',
     status: 'draft',
     clockFreqMhz: 50,
     sshHost: '192.168.1.108',
@@ -384,14 +401,10 @@ export const PRESET_PROJECTS: PresetProjectSpec[] = [
       edge('e9_5', 'v9_vdma', 'm_axis_mm2s', 'v9_hdmi', 'vid_in', 'axi_stream'),
       edge('e9_6', 'v9_vdma', 'm_axis_mm2s', 'v9_fb', 'fb_in', 'axi_mm'),
     ],
-    pins: [
-      { nodeId: 'v9_cam', signalName: 'DVP_PCLK', ebazPin: 'H17', headerGroup: 'DATA1', ioStandard: 'LVCMOS33', direction: 'in' },
-      { nodeId: 'v9_hdmi', signalName: 'HDMI_TMDS_CLK', ebazPin: 'P19', headerGroup: 'DATA3', ioStandard: 'LVCMOS33', direction: 'out' },
-    ],
-  },
+  }),
 
   // 10. eth_gmii_udp_streamer
-  {
+  definePreset({
     key: 'eth_udp_streamer',
     name: 'eth_gmii_udp_streamer',
     title: '10. EBAZ4205 EMIO Ethernet UDP IQ Streamer',
@@ -416,20 +429,15 @@ export const PRESET_PROJECTS: PresetProjectSpec[] = [
       edge('e10_4', 'n10_udp', 'm_axis', 'n10_lwip', 'net_in', 'axi_mm'),
       edge('e10_5', 'n10_lwip', 'net_tx', 'n10_gmii', 'ps_gmii', 'axi_mm'),
     ],
-    pins: [
-      { nodeId: 'n10_gmii', signalName: 'GMII_TXD0', ebazPin: 'W18', headerGroup: 'EMIO_ETH', ioStandard: 'LVCMOS33', direction: 'out' },
-      { nodeId: 'n10_gmii', signalName: 'GMII_RXD0', ebazPin: 'Y16', headerGroup: 'EMIO_ETH', ioStandard: 'LVCMOS33', direction: 'in' },
-      { nodeId: 'n10_adc', signalName: 'DDR_ADC_CH0', ebazPin: 'H18', headerGroup: 'DATA1', ioStandard: 'LVCMOS33', direction: 'in' },
-    ],
-  },
+  }),
 
   // 11. pl_spectrum_analyzer
-  {
+  definePreset({
     key: 'pl_spectrum_analyzer',
     name: 'pl_spectrum_analyzer',
     title: '11. Hardware Pipelined FFT + CORDIC Magnitude',
     description:
-      'Full PL spectral pipeline: ADC -> DSP48 complex multiplier -> Xilinx Pipelined FFT v9.1 -> CORDIC magnitude -> AXI DMA -> lwIP WebSocket.',
+      'Full PL spectral pipeline: 12-bit AD9226 ADC -> DSP48 complex multiplier -> Xilinx Pipelined FFT v9.1 -> CORDIC magnitude -> AXI DMA -> lwIP WebSocket.',
     status: 'bitstream_ready',
     clockFreqMhz: 100,
     sshHost: '192.168.1.110',
@@ -453,14 +461,10 @@ export const PRESET_PROJECTS: PresetProjectSpec[] = [
       edge('e11_6', 'p11_dma', 'm_axi_s2mm', 'p11_cma', 's_axi_hp0', 'axi_mm'),
       edge('e11_7', 'p11_cma', 'dma_out', 'p11_lwip', 'net_in', 'axi_mm'),
     ],
-    pins: [
-      { nodeId: 'p11_clk', signalName: 'PL_XTAL_50MHz', ebazPin: 'N18', headerGroup: 'PL_XTAL', ioStandard: 'LVCMOS33', direction: 'in' },
-      { nodeId: 'p11_adc', signalName: 'ADC_LVDS_P', ebazPin: 'F19', headerGroup: 'DATA1', ioStandard: 'LVCMOS33', direction: 'in' },
-    ],
-  },
+  }),
 
   // 12. xadc_thermal_monitor
-  {
+  definePreset({
     key: 'xadc_thermal',
     name: 'xadc_thermal_monitor',
     title: '12. Zynq XADC Die Temp + ILA + Kalman Estimator',
@@ -485,18 +489,20 @@ export const PRESET_PROJECTS: PresetProjectSpec[] = [
       edge('e12_4', 'x12_ic', 'm00_axi', 'x12_kal', 'meas_in', 'axi_mm'),
       edge('e12_5', 'x12_kal', 'state_out', 'x12_sink', 'in_stream', 'axi_mm'),
     ],
-    pins: [
-      { nodeId: 'x12_sink', signalName: 'LED_Green (Health)', ebazPin: 'W13', headerGroup: 'LED', ioStandard: 'LVCMOS33', direction: 'out' },
-    ],
-  },
+    pinOverrides: {
+      x12_sink: [
+        { nodeId: 'x12_sink', signalName: 'LED_Green (Health)', ebazPin: 'W13', headerGroup: 'LED', ioStandard: 'LVCMOS33', direction: 'out' },
+      ],
+    },
+  }),
 
   // 13. i2c_spi_sensor_hub
-  {
+  definePreset({
     key: 'i2c_spi_hub',
     name: 'i2c_spi_sensor_hub',
     title: '13. PL I2C + Quad-SPI + RTC Sensor Data Hub',
     description:
-      'Multi-bus sensor aggregator combining PL AXI IIC, PL AXI Quad-SPI, PL GPIO, PS MIO26/27 DS1307 RTC timestamps, and SD FatFs logging.',
+      'Multi-bus sensor aggregator combining PL AXI IIC (SCL+SDA), PL AXI Quad-SPI (SCK+MOSI+MISO+SS0), PL GPIO, PS MIO26/27 DS1307 RTC timestamps, and SD FatFs logging.',
     status: 'bitstream_ready',
     clockFreqMhz: 50,
     sshHost: '192.168.1.112',
@@ -516,20 +522,20 @@ export const PRESET_PROJECTS: PresetProjectSpec[] = [
       edge('e13_4', 'b13_rtc', 'i2c_out', 'b13_sd', 'data_in', 'axi_mm'),
       edge('e13_5', 'b13_spi', 'spi_io', 'b13_sd', 'data_in', 'axi_mm'),
     ],
-    pins: [
-      { nodeId: 'b13_iic', signalName: 'PL_I2C_SCL', ebazPin: 'C20', headerGroup: 'DATA1', ioStandard: 'LVCMOS33', direction: 'inout' },
-      { nodeId: 'b13_spi', signalName: 'PL_SPI_SCK', ebazPin: 'B19', headerGroup: 'DATA1', ioStandard: 'LVCMOS33', direction: 'out' },
-      { nodeId: 'b13_gpio', signalName: 'LED_Green', ebazPin: 'W13', headerGroup: 'LED', ioStandard: 'LVCMOS33', direction: 'out' },
-    ],
-  },
+    pinOverrides: {
+      b13_gpio: [
+        { nodeId: 'b13_gpio', signalName: 'GPIO_0', ebazPin: 'W13', headerGroup: 'LED', ioStandard: 'LVCMOS33', direction: 'out' },
+      ],
+    },
+  }),
 
   // 14. radar_chirp_correlator
-  {
+  definePreset({
     key: 'radar_chirp',
     name: 'radar_chirp_correlator',
     title: '14. FMCW Radar Chirp Gen & Matched FFT Correlator',
     description:
-      'DDS chirp synthesis to ODDR DAC, simultaneous Dual-Ch IDDR ADC echo capture, DSP48 mixing, PL FFT range compression, and PS NEON Doppler FFT.',
+      'DDS chirp synthesis to 14-bit ODDR DAC, simultaneous Dual-Ch IDDR ADC echo capture, DSP48 mixing, PL FFT range compression, and PS NEON Doppler FFT.',
     status: 'draft',
     clockFreqMhz: 125,
     sshHost: '192.168.1.113',
@@ -553,19 +559,15 @@ export const PRESET_PROJECTS: PresetProjectSpec[] = [
       edge('e14_6', 'r14_fft', 'm_axis', 'r14_dma', 's_axis_s2mm', 'axi_stream'),
       edge('e14_7', 'r14_dma', 'm_axi_s2mm', 'r14_ps', 'in_data', 'axi_mm'),
     ],
-    pins: [
-      { nodeId: 'r14_dac', signalName: 'CHIRP_DAC_OUT', ebazPin: 'D20', headerGroup: 'DATA1', ioStandard: 'LVCMOS33', direction: 'out' },
-      { nodeId: 'r14_adc', signalName: 'ECHO_ADC_IN', ebazPin: 'H18', headerGroup: 'DATA1', ioStandard: 'LVCMOS33', direction: 'in' },
-    ],
-  },
+  }),
 
   // 15. sonar_agc_biquad
-  {
+  definePreset({
     key: 'sonar_agc_biquad',
     name: 'sonar_agc_biquad',
     title: '15. Hydrophone Sonar AGC + Gain + Biquad Filter',
     description:
-      'LVDS hydrophone ADC capture with hardware RSSI AGC, Q15 gain scaling, 4-SOS Biquad bandpass filter, AXI FIFO, and NEON spectral classification.',
+      '12-bit AD9226 Parallel CMOS hydrophone ADC capture with hardware RSSI AGC, Q15 gain scaling, 4-SOS Biquad bandpass filter, AXI FIFO, and NEON spectral classification.',
     status: 'draft',
     clockFreqMhz: 50,
     sshHost: '192.168.1.114',
@@ -587,14 +589,10 @@ export const PRESET_PROJECTS: PresetProjectSpec[] = [
       edge('e15_5', 'h15_iir', 'm_axis', 'h15_fifo', 's_axis', 'axi_stream'),
       edge('e15_6', 'h15_fifo', 'm_axis', 'h15_fft', 'in_data', 'axi_mm'),
     ],
-    pins: [
-      { nodeId: 'h15_adc', signalName: 'HYDRO_ADC_P', ebazPin: 'F19', headerGroup: 'DATA1', ioStandard: 'LVCMOS33', direction: 'in' },
-      { nodeId: 'h15_adc', signalName: 'HYDRO_ADC_N', ebazPin: 'F20', headerGroup: 'DATA1', ioStandard: 'LVCMOS33', direction: 'in' },
-    ],
-  },
+  }),
 
   // 16. imu_kalman_stabilizer
-  {
+  definePreset({
     key: 'imu_kalman_gimbal',
     name: 'imu_kalman_stabilizer',
     title: '16. 6-DOF IMU Kalman + CORDIC + PWM Gimbal',
@@ -621,19 +619,15 @@ export const PRESET_PROJECTS: PresetProjectSpec[] = [
       edge('e16_5', 'g16_kal', 'state_out', 'g16_pid', 'fb_in', 'axi_mm'),
       edge('e16_6', 'g16_pid', 'cmd_out', 'g16_pwm', 'duty_in', 'control'),
     ],
-    pins: [
-      { nodeId: 'g16_spi', signalName: 'IMU_SPI_SCK', ebazPin: 'B19', headerGroup: 'DATA1', ioStandard: 'LVCMOS33', direction: 'out' },
-      { nodeId: 'g16_pwm', signalName: 'GIMBAL_PWM_A', ebazPin: 'L16', headerGroup: 'DATA2', ioStandard: 'LVCMOS33', direction: 'out' },
-    ],
-  },
+  }),
 
   // 17. audio_fft_visualizer
-  {
+  definePreset({
     key: 'audio_hdmi_viz',
     name: 'audio_fft_visualizer',
     title: '17. Live I2S Audio FFT HDMI Waterfall Visualizer',
     description:
-      'Captures stereo I2S audio in PL, runs Xilinx Pipelined FFT, renders spectrum bars to DDR3 framebuffer, and drives 720p HDMI via VDMA.',
+      'Captures stereo I2S audio in PL (SDATA+LRCLK+SCLK), runs Xilinx Pipelined FFT, renders spectrum bars to DDR3 framebuffer, and drives 720p HDMI via VDMA.',
     status: 'draft',
     clockFreqMhz: 50,
     sshHost: '192.168.1.116',
@@ -655,14 +649,10 @@ export const PRESET_PROJECTS: PresetProjectSpec[] = [
       edge('e17_5', 'v17_vdma', 'm_axis_mm2s', 'v17_vga', 's_axis', 'axi_stream'),
       edge('e17_6', 'v17_vga', 'vid_out', 'v17_hdmi', 'vid_in', 'axi_stream'),
     ],
-    pins: [
-      { nodeId: 'v17_i2s', signalName: 'I2S_SDATA_IN', ebazPin: 'M20', headerGroup: 'DATA2', ioStandard: 'LVCMOS33', direction: 'in' },
-      { nodeId: 'v17_hdmi', signalName: 'HDMI_TMDS_OUT', ebazPin: 'V20', headerGroup: 'DATA3', ioStandard: 'LVCMOS33', direction: 'out' },
-    ],
-  },
+  }),
 
   // 18. emio_eth_logic_probe
-  {
+  definePreset({
     key: 'emio_eth_ila',
     name: 'emio_eth_logic_probe',
     title: '18. EMIO Ethernet Packet Capture + ILA Analyzer',
@@ -687,19 +677,15 @@ export const PRESET_PROJECTS: PresetProjectSpec[] = [
       edge('e18_4', 'e18_udp', 'm_axis', 'e18_lwip', 'net_in', 'axi_mm'),
       edge('e18_5', 'e18_lwip', 'net_tx', 'e18_gmii', 'ps_gmii', 'axi_mm'),
     ],
-    pins: [
-      { nodeId: 'e18_gmii', signalName: 'GMII_TX_EN', ebazPin: 'U15', headerGroup: 'EMIO_ETH', ioStandard: 'LVCMOS33', direction: 'out' },
-      { nodeId: 'e18_gmii', signalName: 'GMII_RX_DV', ebazPin: 'V18', headerGroup: 'EMIO_ETH', ioStandard: 'LVCMOS33', direction: 'in' },
-    ],
-  },
+  }),
 
   // 19. multi_channel_tdm_sd
-  {
+  definePreset({
     key: 'tdm_8ch_sd_rec',
     name: 'multi_channel_tdm_sd',
     title: '19. 8-Channel TDM Field Recorder to MicroSD',
     description:
-      'Multi-channel TDM audio recorder with MMCM audio clock, CIC sample-rate converter, AXI DMA, CMA DDR3 ring pool, and FatFs SD card writer.',
+      'Multi-channel serial TDM audio recorder (SDATA+BCLK+FSYNC) with MMCM audio clock, CIC sample-rate converter, AXI DMA, CMA DDR3 ring pool, and FatFs SD card writer.',
     status: 'bitstream_ready',
     clockFreqMhz: 50,
     sshHost: '192.168.1.118',
@@ -719,14 +705,10 @@ export const PRESET_PROJECTS: PresetProjectSpec[] = [
       edge('e19_4', 'm19_dma', 'm_axi_s2mm', 'm19_cma', 's_axi_hp0', 'axi_mm'),
       edge('e19_5', 'm19_cma', 'dma_out', 'm19_sd', 'data_in', 'axi_mm'),
     ],
-    pins: [
-      { nodeId: 'm19_tdm', signalName: 'TDM_DATA_IN', ebazPin: 'L16', headerGroup: 'DATA2', ioStandard: 'LVCMOS33', direction: 'in' },
-      { nodeId: 'm19_sd', signalName: 'SDIO0_CLK', ebazPin: 'MIO40', headerGroup: 'SD', ioStandard: 'LVCMOS33', direction: 'out' },
-    ],
-  },
+  }),
 
   // 20. ebaz_full_bringup_soc
-  {
+  definePreset({
     key: 'ebaz_full_bringup',
     name: 'ebaz_full_bringup_soc',
     title: '20. EBAZ4205 Full Board Bring-Up & HLS Test SoC',
@@ -759,14 +741,7 @@ export const PRESET_PROJECTS: PresetProjectSpec[] = [
       edge('e20_7', 'b20_rtc', 'i2c_out', 'b20_sink', 'in_stream', 'axi_mm'),
       edge('e20_8', 'b20_hls', 'ap_irq', 'b20_sink', 'in_stream', 'irq', 'IRQ_F2P[0]'),
     ],
-    pins: [
-      { nodeId: 'b20_clk', signalName: 'PL_XTAL_50MHz', ebazPin: 'N18', headerGroup: 'PL_XTAL', ioStandard: 'LVCMOS33', direction: 'in' },
-      { nodeId: 'b20_gpio', signalName: 'LED_Green', ebazPin: 'W13', headerGroup: 'LED', ioStandard: 'LVCMOS33', direction: 'out' },
-      { nodeId: 'b20_gpio', signalName: 'LED_Red', ebazPin: 'W14', headerGroup: 'LED', ioStandard: 'LVCMOS33', direction: 'out' },
-      { nodeId: 'b20_gmii', signalName: 'GMII_TXD0', ebazPin: 'W18', headerGroup: 'EMIO_ETH', ioStandard: 'LVCMOS33', direction: 'out' },
-      { nodeId: 'b20_uart', signalName: 'UART_RX', ebazPin: 'V20', headerGroup: 'DATA3', ioStandard: 'LVCMOS33', direction: 'in' },
-    ],
-  },
+  }),
 ];
 
 export function getPresetByKey(key: string): PresetProjectSpec {

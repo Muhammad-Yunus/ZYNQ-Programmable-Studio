@@ -1,8 +1,20 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Button, Dropdown, Field, Input, Option } from '@fluentui/react-components';
-import { Code16Regular, Copy16Regular, Checkmark16Regular, Open16Regular } from '@fluentui/react-icons';
+import {
+  Add16Regular,
+  Checkmark16Regular,
+  Code16Regular,
+  Copy16Regular,
+  Delete16Regular,
+  Open16Regular,
+} from '@fluentui/react-icons';
 import { getBlockLibraryItem, getNodeDomain } from '../shared/blockTemplates';
 import { ALL_ASSIGNABLE_EBAZ_PINS } from '../shared/ebaz4205Pins';
+import {
+  findPinForSlot,
+  getExternalPinSpec,
+  pickHeaderGroupPins,
+} from '../shared/ioPinSpecs';
 import type {
   BlockImplementationBundle,
   HeaderGroup,
@@ -16,22 +28,24 @@ export type NodeInspectorTab = 'config' | 'hw' | 'driver';
 interface PropertiesPanelProps {
   node: SchematicNode | null;
   pins: PinMapping[];
+  allNodes?: SchematicNode[];
   projectId: number;
   bundle?: BlockImplementationBundle | null;
   requestedSubTab?: { tab: NodeInspectorTab; seq: number } | null;
   onUpdateNode: (updated: SchematicNode) => void;
-  onAssignNodePin: (mapping: PinMapping) => Promise<void>;
+  onSaveNodePins: (nodeId: string, nodePins: PinMapping[]) => Promise<void>;
   onOpenCodeFile?: (tab: CodeFileTab) => void;
 }
 
 export default function PropertiesPanel({
   node,
   pins,
+  allNodes = [],
   projectId,
   bundle = null,
   requestedSubTab = null,
   onUpdateNode,
-  onAssignNodePin,
+  onSaveNodePins,
   onOpenCodeFile,
 }: PropertiesPanelProps) {
   const [subTab, setSubTab] = useState<NodeInspectorTab>('config');
@@ -50,7 +64,9 @@ export default function PropertiesPanel({
     }
   }, [node, subTab]);
 
-  if (!node) {
+  const pinSpec = useMemo(() => (node ? getExternalPinSpec(node.type) : null), [node]);
+
+  if (!node || !pinSpec) {
     return (
       <div className="p-4 text-[12px] text-slate-500">
         Select a block on the schematic canvas to inspect its AXI parameters, EBAZ4205 pins, synthesized Verilog RTL, and Vitis C Driver.
@@ -79,26 +95,146 @@ export default function PropertiesPanel({
     });
   };
 
-  const currentPinMapping = pins.find((p) => p.nodeId === node.id);
-  const currentPinVal = String(
-    currentPinMapping?.ebazPin || node.config.pinAssignment || 'Unassigned'
+  const nodePins = pins.filter((p) => p.nodeId === node.id);
+  const otherPinOwner = new Map<string, string>();
+  for (const p of pins) {
+    if (p.nodeId !== node.id && !/^MIO/i.test(p.ebazPin)) {
+      const ownerNode = allNodes.find((n) => n.id === p.nodeId);
+      otherPinOwner.set(
+        p.ebazPin.toUpperCase(),
+        ownerNode?.instanceName || ownerNode?.label || p.nodeId
+      );
+    }
+  }
+
+  const assignablePlPins = ALL_ASSIGNABLE_EBAZ_PINS.filter(
+    (opt) => opt.headerGroup !== 'SD' && opt.headerGroup !== 'EMIO_ETH'
   );
 
-  const handlePinSelect = async (pinVal: string) => {
-    const opt = ALL_ASSIGNABLE_EBAZ_PINS.find((o) => o.pin === pinVal);
-    updateField('pinAssignment', pinVal);
-    if (opt) {
-      await onAssignNodePin({
+  const materializePlPins = (overrideSlotKey?: string, nextPin?: string): PinMapping[] => {
+    return pinSpec.slots.map((slot, idx) => {
+      const existing = findPinForSlot(nodePins, slot.slotKey, idx);
+      const pinVal =
+        overrideSlotKey === slot.slotKey && nextPin
+          ? nextPin
+          : existing?.ebazPin || slot.defaultPin;
+      const opt = ALL_ASSIGNABLE_EBAZ_PINS.find(
+        (o) => o.pin.toUpperCase() === pinVal.toUpperCase()
+      );
+      return {
         projectId,
         nodeId: node.id,
-        signalName: `${node.instanceName}_${opt.pin}`,
-        ebazPin: opt.pin,
-        headerGroup: opt.headerGroup as HeaderGroup,
-        ioStandard: opt.defaultIoStandard,
-        direction: node.category === 'clock' || node.type === 'adc_capture' ? 'in' : 'out',
-      });
-    }
+        signalName: slot.slotKey,
+        ebazPin: pinVal,
+        headerGroup: (opt?.headerGroup || existing?.headerGroup || slot.defaultHeaderGroup) as HeaderGroup,
+        ioStandard: 'LVCMOS33',
+        direction: slot.direction,
+      };
+    });
   };
+
+  const handleSlotPinChange = async (slotKey: string, pinVal: string) => {
+    const updated = materializePlPins(slotKey, pinVal);
+    await onSaveNodePins(node.id, updated);
+  };
+
+  const handleMapToHeaderGroup = async (headerId: 'DATA1' | 'DATA2' | 'DATA3') => {
+    const otherUsed = new Set(
+      pins
+        .filter((p) => p.nodeId !== node.id && !/^MIO/i.test(p.ebazPin))
+        .map((p) => p.ebazPin.toUpperCase())
+    );
+    const assigned = pickHeaderGroupPins(headerId, pinSpec.slots, otherUsed);
+    const mapped: PinMapping[] = assigned.map(({ slot, pin, headerGroup }) => ({
+      projectId,
+      nodeId: node.id,
+      signalName: slot.slotKey,
+      ebazPin: pin,
+      headerGroup,
+      ioStandard: 'LVCMOS33',
+      direction: slot.direction,
+    }));
+    await onSaveNodePins(node.id, mapped);
+  };
+
+  const effectiveGpioPins: PinMapping[] =
+    pinSpec.mode === 'pl_variable_gpio'
+      ? nodePins.length > 0
+        ? nodePins
+        : pinSpec.slots.slice(0, 2).map((slot) => ({
+            projectId,
+            nodeId: node.id,
+            signalName: slot.slotKey,
+            ebazPin: slot.defaultPin,
+            headerGroup: slot.defaultHeaderGroup,
+            ioStandard: 'LVCMOS33',
+            direction: slot.direction,
+          }))
+      : [];
+
+  const handleGpioPinEdit = async (
+    idx: number,
+    patch: Partial<Pick<PinMapping, 'ebazPin' | 'direction' | 'signalName'>>
+  ) => {
+    const nextList = effectiveGpioPins.map((p, i) => {
+      if (i !== idx) return p;
+      const nextPin = patch.ebazPin ?? p.ebazPin;
+      const opt = ALL_ASSIGNABLE_EBAZ_PINS.find(
+        (o) => o.pin.toUpperCase() === nextPin.toUpperCase()
+      );
+      return {
+        ...p,
+        ...patch,
+        ebazPin: nextPin,
+        headerGroup: (opt?.headerGroup || p.headerGroup) as HeaderGroup,
+        ioStandard: 'LVCMOS33',
+      };
+    });
+    await onSaveNodePins(node.id, nextList);
+  };
+
+  const handleAddGpioPin = async () => {
+    if (effectiveGpioPins.length >= (pinSpec.maxCount || 8)) return;
+    const used = new Set(pins.map((p) => p.ebazPin.toUpperCase()));
+    const nextIdx = effectiveGpioPins.length;
+    const fallbackSlot = pinSpec.slots[nextIdx];
+    const freePin =
+      assignablePlPins.find(
+        (o) =>
+          o.pin !== 'N18' &&
+          !used.has(o.pin.toUpperCase()) &&
+          !effectiveGpioPins.some((ep) => ep.ebazPin.toUpperCase() === o.pin.toUpperCase())
+      ) || assignablePlPins[0];
+    const chosenPin =
+      fallbackSlot &&
+      !used.has(fallbackSlot.defaultPin.toUpperCase()) &&
+      !effectiveGpioPins.some((ep) => ep.ebazPin.toUpperCase() === fallbackSlot.defaultPin.toUpperCase())
+        ? fallbackSlot.defaultPin
+        : freePin.pin;
+    const chosenOpt = ALL_ASSIGNABLE_EBAZ_PINS.find((o) => o.pin === chosenPin);
+    await onSaveNodePins(node.id, [
+      ...effectiveGpioPins,
+      {
+        projectId,
+        nodeId: node.id,
+        signalName: `GPIO_${nextIdx}`,
+        ebazPin: chosenPin,
+        headerGroup: (chosenOpt?.headerGroup || 'DATA2') as HeaderGroup,
+        ioStandard: 'LVCMOS33',
+        direction: fallbackSlot?.direction || 'inout',
+      },
+    ]);
+  };
+
+  const handleRemoveGpioPin = async (idx: number) => {
+    if (effectiveGpioPins.length <= (pinSpec.minCount || 1)) return;
+    const nextList = effectiveGpioPins.filter((_, i) => i !== idx);
+    await onSaveNodePins(node.id, nextList);
+  };
+
+  const hasDedicatedClockGen =
+    allNodes.some((n) => n.id !== node.id && n.type === 'clock_gen') ||
+    pins.some((p) => p.nodeId !== node.id && p.ebazPin.toUpperCase() === 'N18');
 
   const domain = getNodeDomain(node);
   const vlnv = node.vlnv || getBlockLibraryItem(node.type)?.vlnv || 'custom:ip:block';
@@ -290,22 +426,279 @@ export default function PropertiesPanel({
             </Field>
           )}
 
-          <Field label="Pin Assignment (EBAZ4205)" size="small">
-            <Dropdown
-              size="small"
-              value={currentPinVal}
-              selectedOptions={[currentPinVal]}
-              onOptionSelect={(_, d) => {
-                if (d.optionValue) void handlePinSelect(d.optionValue);
-              }}
-            >
-              {ALL_ASSIGNABLE_EBAZ_PINS.map((opt) => (
-                <Option key={opt.pin} value={opt.pin}>
-                  {opt.label}
-                </Option>
-              ))}
-            </Dropdown>
-          </Field>
+          {/* Real Hardware External Pinout Section */}
+          <div className="col-span-2 pt-2 mt-1 border-t border-slate-200 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <div className="text-[11.5px] font-semibold text-slate-900">
+                  External Physical Pinout (EBAZ4205)
+                </div>
+                <div className="text-[10.5px] text-slate-500">{pinSpec.hardwareSummary}</div>
+              </div>
+              {pinSpec.mode === 'pl_pins' && (
+                <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 shrink-0">
+                  {pinSpec.slots.length} pins
+                </span>
+              )}
+            </div>
+
+            {pinSpec.mode === 'internal_only' && (
+              <div className="space-y-1.5">
+                <div className="px-2.5 py-2 rounded bg-[#F8F9FB] border border-slate-200 text-[11px] text-slate-600">
+                  Internal Fabric / PS Software Module — No external FPGA package pins required.
+                </div>
+                {nodePins.length > 0 && (
+                  <div className="space-y-1">
+                    {nodePins.map((pm) => (
+                      <div
+                        key={`${pm.signalName}-${pm.ebazPin}`}
+                        className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-emerald-50/70 border border-emerald-200 text-[11px]"
+                      >
+                        <span className="font-mono text-slate-800 truncate">{pm.signalName}</span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span className="font-mono font-semibold text-emerald-900 px-1.5 py-0.5 rounded bg-white border border-emerald-200">
+                            {pm.ebazPin} ({pm.headerGroup})
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void onSaveNodePins(
+                                node.id,
+                                nodePins.filter((x) => x.ebazPin !== pm.ebazPin)
+                              )
+                            }
+                            title="Remove optional status LED pin"
+                            className="text-slate-400 hover:text-red-600"
+                          >
+                            <Delete16Regular className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {pinSpec.mode === 'ps_fixed_mio' && (
+              <div className="border border-slate-200 rounded divide-y divide-slate-100 bg-[#F8F9FB]">
+                {pinSpec.slots.map((slot) => (
+                  <div
+                    key={slot.slotKey}
+                    className="flex items-center justify-between px-2.5 py-1 text-[11px]"
+                  >
+                    <span className="font-mono text-slate-800">{slot.label}</span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-mono text-[9.5px] uppercase px-1 py-0.2 rounded bg-slate-200 text-slate-700">
+                        {slot.direction}
+                      </span>
+                      <span className="font-mono font-semibold text-slate-900 px-1.5 py-0.5 rounded bg-white border border-slate-200">
+                        {slot.defaultPin}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {pinSpec.mode === 'pl_optional_clock' && (
+              <div className="px-2.5 py-2 rounded bg-[#F8F9FB] border border-slate-200 text-[11px] text-slate-700">
+                {hasDedicatedClockGen ? (
+                  <span>
+                    Clocked internally via <span className="font-mono font-semibold">BUFG / PS7 FCLK0</span> (package pin <span className="font-mono">N18</span> is already driven by PL_XTAL_50MHz).
+                  </span>
+                ) : (
+                  <div className="flex items-center justify-between gap-2">
+                    <span>CLK_IN1 (50MHz Onboard Crystal)</span>
+                    <span className="font-mono font-semibold px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-900">
+                      N18 · FIXED
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {pinSpec.mode === 'pl_pins' && (
+              <div className="space-y-2">
+                {pinSpec.slots.some((s) => !s.fixedPin) && pinSpec.slots.length >= 2 && (
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="text-[10.5px] text-slate-500">Quick Header Map:</span>
+                    <div className="flex items-center gap-1">
+                      {(['DATA1', 'DATA2', 'DATA3'] as const).map((hdr) => (
+                        <Button
+                          key={hdr}
+                          size="small"
+                          appearance="outline"
+                          onClick={() => void handleMapToHeaderGroup(hdr)}
+                        >
+                          {hdr}
+                        </Button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="border border-slate-200 rounded divide-y divide-slate-100 max-h-[260px] overflow-y-auto">
+                  {pinSpec.slots.map((slot, idx) => {
+                    const matched = findPinForSlot(nodePins, slot.slotKey, idx);
+                    const assignedPin = slot.fixedPin
+                      ? slot.defaultPin
+                      : matched?.ebazPin || slot.defaultPin;
+                    const collisionOwner = !slot.fixedPin
+                      ? otherPinOwner.get(assignedPin.toUpperCase())
+                      : undefined;
+                    const dirBadge =
+                      slot.direction === 'in'
+                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                        : slot.direction === 'out'
+                        ? 'bg-blue-50 text-blue-800 border-blue-200'
+                        : 'bg-amber-50 text-amber-800 border-amber-200';
+
+                    return (
+                      <div
+                        key={slot.slotKey}
+                        className="flex items-center justify-between gap-2 px-2 py-1 text-[11px] bg-white"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={`font-mono text-[9px] uppercase px-1 rounded border shrink-0 ${dirBadge}`}
+                            >
+                              {slot.direction}
+                            </span>
+                            <span className="font-mono text-slate-900 truncate" title={slot.label}>
+                              {slot.label}
+                            </span>
+                          </div>
+                          {collisionOwner && (
+                            <div className="text-[9.5px] text-amber-700 truncate">
+                              Note: {assignedPin} currently mapped on {collisionOwner} (selecting reassigns)
+                            </div>
+                          )}
+                        </div>
+
+                        {slot.fixedPin ? (
+                          <span className="font-mono text-[10.5px] font-semibold px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-800 shrink-0">
+                            {assignedPin} · FIXED
+                          </span>
+                        ) : (
+                          <div className="w-[155px] shrink-0">
+                            <Dropdown
+                              size="small"
+                              style={{ minWidth: '150px', width: '100%' }}
+                              value={assignedPin}
+                              selectedOptions={[assignedPin]}
+                              onOptionSelect={(_, d) => {
+                                if (d.optionValue) {
+                                  void handleSlotPinChange(slot.slotKey, d.optionValue);
+                                }
+                              }}
+                            >
+                              {assignablePlPins.map((opt) => {
+                                const usedBy = otherPinOwner.get(opt.pin.toUpperCase());
+                                return (
+                                  <Option
+                                    key={opt.pin}
+                                    value={opt.pin}
+                                    text={`${opt.pin} (${opt.headerGroup})`}
+                                  >
+                                    {opt.pin} · {opt.headerGroup}
+                                    {usedBy ? ` [${usedBy}]` : ''}
+                                  </Option>
+                                );
+                              })}
+                            </Dropdown>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {pinSpec.mode === 'pl_variable_gpio' && (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-[10.5px] text-slate-600">
+                    Active width: {effectiveGpioPins.length} / {pinSpec.maxCount || 8} bits (LVCMOS33)
+                  </span>
+                  <Button
+                    size="small"
+                    appearance="outline"
+                    icon={<Add16Regular />}
+                    disabled={effectiveGpioPins.length >= (pinSpec.maxCount || 8)}
+                    onClick={() => void handleAddGpioPin()}
+                  >
+                    Add Pin
+                  </Button>
+                </div>
+
+                <div className="border border-slate-200 rounded divide-y divide-slate-100">
+                  {effectiveGpioPins.map((pm, idx) => (
+                    <div
+                      key={`${pm.signalName}-${idx}`}
+                      className="flex items-center gap-1.5 px-2 py-1 text-[11px] bg-white"
+                    >
+                      <span className="font-mono text-[10.5px] font-semibold text-slate-700 w-[56px] shrink-0">
+                        GPIO[{idx}]
+                      </span>
+
+                      <Dropdown
+                        size="small"
+                        style={{ minWidth: '72px', width: '74px' }}
+                        value={pm.direction}
+                        selectedOptions={[pm.direction]}
+                        onOptionSelect={(_, d) => {
+                          if (d.optionValue === 'in' || d.optionValue === 'out' || d.optionValue === 'inout') {
+                            void handleGpioPinEdit(idx, { direction: d.optionValue });
+                          }
+                        }}
+                      >
+                        <Option value="in">IN</Option>
+                        <Option value="out">OUT</Option>
+                        <Option value="inout">IO</Option>
+                      </Dropdown>
+
+                      <div className="flex-1 min-w-0">
+                        <Dropdown
+                          size="small"
+                          style={{ minWidth: '120px', width: '100%' }}
+                          value={pm.ebazPin}
+                          selectedOptions={[pm.ebazPin]}
+                          onOptionSelect={(_, d) => {
+                            if (d.optionValue) {
+                              void handleGpioPinEdit(idx, { ebazPin: d.optionValue });
+                            }
+                          }}
+                        >
+                          {assignablePlPins.map((opt) => (
+                            <Option
+                              key={opt.pin}
+                              value={opt.pin}
+                              text={`${opt.pin} (${opt.headerGroup})`}
+                            >
+                              {opt.pin} · {opt.headerGroup}
+                            </Option>
+                          ))}
+                        </Dropdown>
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={effectiveGpioPins.length <= (pinSpec.minCount || 1)}
+                        onClick={() => void handleRemoveGpioPin(idx)}
+                        title="Remove GPIO bit"
+                        className="text-slate-400 hover:text-red-600 disabled:opacity-30 shrink-0"
+                      >
+                        <Delete16Regular className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       )}
 

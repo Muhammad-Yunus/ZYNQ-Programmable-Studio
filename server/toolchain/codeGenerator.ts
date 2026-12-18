@@ -1,4 +1,5 @@
 import { getBlockLibraryItem, getNodeDomain } from '../../src/shared/blockTemplates';
+import { findPinForSlot } from '../../src/shared/ioPinSpecs';
 import type {
   CodegenBundle,
   PinMapping,
@@ -59,7 +60,7 @@ const EBAZ_SPARE_PL_PINS = [
 
 const EMIO_ETH_RESERVED_PINS = new Set([
   'U14', 'U15', 'W16', 'W19', 'Y16', 'V16', 'V17', 'Y17',
-  'W18', 'Y18', 'V18', 'Y19', 'W15', 'Y14', 'N18',
+  'W18', 'Y18', 'V18', 'Y19', 'W15', 'Y14', 'U18', 'N18',
 ]);
 
 function getBdClkPins(node: SchematicNode): string[] {
@@ -429,21 +430,36 @@ function buildExternalPortAndXdcPlan(
 
     switch (node.type) {
       case 'adc_capture': {
-        const pPin = nodePins.find((p) => p.ebazPin.toUpperCase() === 'F19' || /_p$/i.test(p.signalName)) || nodePins[0];
-        const nPin = nodePins.find((p) => p !== pPin && (p.ebazPin.toUpperCase() === 'F20' || /_n$/i.test(p.signalName))) || nodePins[1];
-        registerScalarPort(
-          `${slug}_adc_p`,
-          'I',
-          claimUserNodePin(pPin, 'F19'),
-          `${inst}/lvds_in_p`,
-          { comment: `${inst} ADC Input P` }
+        const dataPort = `${slug}_adc_d`;
+        tclLines.push(
+          `create_bd_port -dir I -from 11 -to 0 ${dataPort}`,
+          `connect_bd_net [get_bd_ports ${dataPort}] [get_bd_pins ${inst}/adc_d]`
         );
+        const adcDataDefaults = ['F19', 'F20', 'H18', 'D20', 'H17', 'C20', 'B19', 'A20', 'K17', 'E19', 'D19', 'D18'];
+        for (let b = 0; b < 12; b++) {
+          const slotPin = findPinForSlot(nodePins, `ADC_D${b}`, b);
+          const phys = claimUserNodePin(slotPin, adcDataDefaults[b]);
+          constrainScalarPort(
+            `${dataPort}[${b}]`,
+            phys,
+            b === 0 ? `${inst} AD9226 12-bit Parallel CMOS ADC (D[11:0], ADC_CLK, OTR)` : undefined
+          );
+        }
+        const clkPin = findPinForSlot(nodePins, 'ADC_CLK', 12);
         registerScalarPort(
-          `${slug}_adc_n`,
+          `${slug}_adc_clk`,
+          'O',
+          claimUserNodePin(clkPin, 'B20'),
+          `${inst}/adc_clk`,
+          { comment: `${inst} AD9226 Sample Clock Output (ODDR)` }
+        );
+        const otrPin = findPinForSlot(nodePins, 'ADC_OTR', 13);
+        registerScalarPort(
+          `${slug}_adc_otr`,
           'I',
-          claimUserNodePin(nPin, 'F20'),
-          `${inst}/lvds_in_n`,
-          { comment: `${inst} ADC Input N` }
+          claimUserNodePin(otrPin, 'H16'),
+          `${inst}/adc_otr`,
+          { comment: `${inst} AD9226 Out-of-Range (OTR) Overflow Input` }
         );
         break;
       }
@@ -454,10 +470,20 @@ function buildExternalPortAndXdcPlan(
           `create_bd_port -dir I -from 13 -to 0 ${portName}`,
           `connect_bd_net [get_bd_ports ${portName}] [get_bd_pins ${inst}/ddr_in]`
         );
+        const ddrDefaults = ['F19', 'F20', 'H18', 'D20', 'H17', 'C20', 'B19', 'A20', 'K17', 'E19', 'D19', 'D18', 'B20', 'H16'];
         for (let b = 0; b < 14; b++) {
-          const phys = b === 0 ? claimUserNodePin(nodePins[0], 'H18') : allocPin();
+          const slotPin = findPinForSlot(nodePins, `DDR_D${b}`, b);
+          const phys = claimUserNodePin(slotPin, ddrDefaults[b]);
           constrainScalarPort(`${portName}[${b}]`, phys, b === 0 ? `${inst} 14-bit DDR ADC Bus` : undefined);
         }
+        const clkPin = findPinForSlot(nodePins, 'ADC_CLK', 14);
+        registerScalarPort(
+          `${slug}_adc_clk`,
+          'O',
+          claimUserNodePin(clkPin, 'U20'),
+          `${inst}/adc_clk`,
+          { comment: `${inst} DDR ADC Sample Clock Output (ODDR)` }
+        );
         break;
       }
 
@@ -467,10 +493,20 @@ function buildExternalPortAndXdcPlan(
           `create_bd_port -dir O -from 13 -to 0 ${portName}`,
           `connect_bd_net [get_bd_ports ${portName}] [get_bd_pins ${inst}/dac_out]`
         );
+        const dacDefaults = ['M20', 'M18', 'L16', 'K19', 'K18', 'J19', 'G19', 'G20', 'L17', 'L20', 'L19', 'J20', 'H20', 'J18'];
         for (let b = 0; b < 14; b++) {
-          const phys = b === 0 ? claimUserNodePin(nodePins[0], 'D20') : allocPin();
-          constrainScalarPort(`${portName}[${b}]`, phys, b === 0 ? `${inst} 14-bit ODDR DAC Bus` : undefined);
+          const slotPin = findPinForSlot(nodePins, `DAC_D${b}`, b);
+          const phys = claimUserNodePin(slotPin, dacDefaults[b]);
+          constrainScalarPort(`${portName}[${b}]`, phys, b === 0 ? `${inst} 14-bit ODDR Parallel DAC Bus` : undefined);
         }
+        const clkPin = findPinForSlot(nodePins, 'DAC_CLK', 14);
+        registerScalarPort(
+          `${slug}_dac_clk`,
+          'O',
+          claimUserNodePin(clkPin, 'V20'),
+          `${inst}/dac_clk`,
+          { comment: `${inst} DAC Sample/Write Clock Output (ODDR)` }
+        );
         break;
       }
 
@@ -480,61 +516,102 @@ function buildExternalPortAndXdcPlan(
           `create_bd_port -dir O -from 5 -to 0 ${portName}`,
           `connect_bd_net [get_bd_ports ${portName}] [get_bd_pins ${inst}/pwm_out]`
         );
-        const preferredList = ['L16', 'K19', 'M18', 'M20', 'L19', 'M19'];
+        const preferredList = ['L16', 'K19', 'K18', 'J19', 'G19', 'G20'];
         for (let b = 0; b < 6; b++) {
-          const phys = claimUserNodePin(nodePins[b], preferredList[b]);
+          const slotPin = findPinForSlot(nodePins, `PWM_CH${b}`, b);
+          const phys = claimUserNodePin(slotPin, preferredList[b]);
           constrainScalarPort(`${portName}[${b}]`, phys, b === 0 ? `${inst} 6-Ch Hardware PWM Outputs` : undefined);
         }
         break;
       }
 
       case 'pdm_mic': {
+        const pdmClkPin = findPinForSlot(nodePins, 'PDM_CLK', 0);
+        const pdmDataPin = findPinForSlot(nodePins, 'PDM_DATA', 1);
+        registerScalarPort(
+          `${slug}_pdm_clk`,
+          'O',
+          claimUserNodePin(pdmClkPin, 'J19'),
+          `${inst}/pdm_clk`,
+          { comment: `${inst} MEMS PDM Microphone Clock Output (~3.125MHz)` }
+        );
         registerScalarPort(
           `${slug}_pdm_in`,
           'I',
-          claimUserNodePin(nodePins[0], 'K19'),
+          claimUserNodePin(pdmDataPin, 'K19'),
           `${inst}/pdm_in`,
-          { comment: `${inst} MEMS PDM Microphone Data` }
+          { comment: `${inst} MEMS PDM Microphone Serial Data Input` }
         );
         break;
       }
 
       case 'tdm_audio': {
-        const dataPort = `${slug}_tdm_data`;
-        tclLines.push(
-          `create_bd_port -dir I -from 7 -to 0 ${dataPort}`,
-          `connect_bd_net [get_bd_ports ${dataPort}] [get_bd_pins ${inst}/ext_data_in]`
-        );
-        for (let b = 0; b < 8; b++) {
-          const phys = allocPin();
-          constrainScalarPort(`${dataPort}[${b}]`, phys, b === 0 ? `${inst} 8-bit TDM Audio Data` : undefined);
-        }
+        const sdataPin = findPinForSlot(nodePins, 'TDM_SDATA', 0);
+        const bclkPin = findPinForSlot(nodePins, 'TDM_BCLK', 1);
+        const fsyncPin = findPinForSlot(nodePins, 'TDM_FSYNC', 2);
         registerScalarPort(
-          `${slug}_tdm_sync`,
+          `${slug}_tdm_sdata`,
           'I',
-          claimUserNodePin(nodePins[0], 'L16'),
-          `${inst}/ext_sync_in`,
-          { comment: `${inst} TDM Frame Sync` }
+          claimUserNodePin(sdataPin, 'G19'),
+          `${inst}/tdm_sdata`,
+          { comment: `${inst} TDM 8-Ch Serial Data Input` }
+        );
+        registerScalarPort(
+          `${slug}_tdm_bclk`,
+          'O',
+          claimUserNodePin(bclkPin, 'L16'),
+          `${inst}/tdm_bclk`,
+          { comment: `${inst} TDM Bit Clock Output` }
+        );
+        registerScalarPort(
+          `${slug}_tdm_fsync`,
+          'O',
+          claimUserNodePin(fsyncPin, 'L17'),
+          `${inst}/tdm_fsync`,
+          { comment: `${inst} TDM Frame Sync Output` }
         );
         break;
       }
 
       case 'dvp_cam': {
-        const camDataPort = `${slug}_cam_data`;
+        const camDataPort = `${slug}_cam_d`;
         tclLines.push(
           `create_bd_port -dir I -from 7 -to 0 ${camDataPort}`,
-          `connect_bd_net [get_bd_ports ${camDataPort}] [get_bd_pins ${inst}/ext_data_in]`
+          `connect_bd_net [get_bd_ports ${camDataPort}] [get_bd_pins ${inst}/cam_d]`
         );
+        const camDefaults = ['F19', 'F20', 'H18', 'D20', 'H17', 'C20', 'B19', 'A20'];
         for (let b = 0; b < 8; b++) {
-          const phys = allocPin();
-          constrainScalarPort(`${camDataPort}[${b}]`, phys, b === 0 ? `${inst} DVP 8-bit Camera Data` : undefined);
+          const slotPin = findPinForSlot(nodePins, `CAM_D${b}`, b);
+          const phys = claimUserNodePin(slotPin, camDefaults[b]);
+          constrainScalarPort(`${camDataPort}[${b}]`, phys, b === 0 ? `${inst} DVP 8-bit Camera Pixel Bus D[7:0]` : undefined);
         }
+        registerScalarPort(
+          `${slug}_cam_pclk`,
+          'I',
+          claimUserNodePin(findPinForSlot(nodePins, 'CAM_PCLK', 8), 'K17'),
+          `${inst}/cam_pclk`,
+          { comment: `${inst} DVP Camera Pixel Clock Input (2-FF synchronized)` }
+        );
         registerScalarPort(
           `${slug}_cam_vsync`,
           'I',
-          claimUserNodePin(nodePins[0], 'H17'),
-          `${inst}/ext_sync_in`,
-          { comment: `${inst} DVP Camera Frame Valid/Sync` }
+          claimUserNodePin(findPinForSlot(nodePins, 'CAM_VSYNC', 9), 'E19'),
+          `${inst}/cam_vsync`,
+          { comment: `${inst} DVP Camera Vertical Frame Sync Input` }
+        );
+        registerScalarPort(
+          `${slug}_cam_href`,
+          'I',
+          claimUserNodePin(findPinForSlot(nodePins, 'CAM_HREF', 10), 'D19'),
+          `${inst}/cam_href`,
+          { comment: `${inst} DVP Camera Line Valid (HREF) Input` }
+        );
+        registerScalarPort(
+          `${slug}_cam_xclk`,
+          'O',
+          claimUserNodePin(findPinForSlot(nodePins, 'CAM_XCLK', 11), 'D18'),
+          `${inst}/cam_xclk`,
+          { comment: `${inst} DVP Camera 25 MHz MCLK Output` }
         );
         break;
       }
@@ -554,17 +631,19 @@ function buildExternalPortAndXdcPlan(
           `connect_bd_net [get_bd_ports ${dataP}] [get_bd_pins ${inst}/tmds_data_p]`,
           `connect_bd_net [get_bd_ports ${dataN}] [get_bd_pins ${inst}/tmds_data_n]`
         );
-        const hdmiDefaults = ['V20', 'U19', 'P19', 'R19', 'T20', 'U20', 'P20', 'T19'];
-        const chosen = [
-          claimUserNodePin(nodePins[0], hdmiDefaults[0]),
-          claimUserNodePin(nodePins[1], hdmiDefaults[1]),
-          allocPin(hdmiDefaults[2]),
-          allocPin(hdmiDefaults[3]),
-          allocPin(hdmiDefaults[4]),
-          allocPin(hdmiDefaults[5]),
-          allocPin(hdmiDefaults[6]),
-          allocPin(hdmiDefaults[7]),
+        const hdmiSlotOrder = [
+          { key: 'TMDS_CLK_P', def: 'V20' },
+          { key: 'TMDS_CLK_N', def: 'U19' },
+          { key: 'TMDS_D0_P', def: 'U20' },
+          { key: 'TMDS_D0_N', def: 'T19' },
+          { key: 'TMDS_D1_P', def: 'P19' },
+          { key: 'TMDS_D1_N', def: 'T20' },
+          { key: 'TMDS_D2_P', def: 'R18' },
+          { key: 'TMDS_D2_N', def: 'R19' },
         ];
+        const chosen = hdmiSlotOrder.map((s, idx) =>
+          claimUserNodePin(findPinForSlot(nodePins, s.key, idx), s.def)
+        );
         constrainScalarPort(clkP, chosen[0], `${inst} HDMI Output CLK P/N & 3x TMDS Lanes`);
         constrainScalarPort(clkN, chosen[1]);
         for (let b = 0; b < 3; b++) {
@@ -580,8 +659,10 @@ function buildExternalPortAndXdcPlan(
           `create_bd_intf_port -mode Master -vlnv xilinx.com:interface:iic_rtl:1.0 ${intfPort}`,
           `connect_bd_intf_net [get_bd_intf_pins ${inst}/IIC] [get_bd_intf_ports ${intfPort}]`
         );
-        constrainScalarPort(`${intfPort}_scl_io`, claimUserNodePin(nodePins[0], 'C20'), `${inst} AXI IIC SCL/SDA`);
-        constrainScalarPort(`${intfPort}_sda_io`, claimUserNodePin(nodePins[1], 'B20'));
+        const sclPin = findPinForSlot(nodePins, 'IIC_SCL', 0);
+        const sdaPin = findPinForSlot(nodePins, 'IIC_SDA', 1);
+        constrainScalarPort(`${intfPort}_scl_io`, claimUserNodePin(sclPin, 'C20'), `${inst} AXI IIC SCL/SDA`);
+        constrainScalarPort(`${intfPort}_sda_io`, claimUserNodePin(sdaPin, 'B20'));
         break;
       }
 
@@ -591,10 +672,14 @@ function buildExternalPortAndXdcPlan(
           `create_bd_intf_port -mode Master -vlnv xilinx.com:interface:spi_rtl:1.0 ${intfPort}`,
           `connect_bd_intf_net [get_bd_intf_pins ${inst}/SPI_0] [get_bd_intf_ports ${intfPort}]`
         );
-        constrainScalarPort(`${intfPort}_sck_io`, claimUserNodePin(nodePins[0], 'B19'), `${inst} AXI Quad-SPI Master`);
-        constrainScalarPort(`${intfPort}_io0_io`, allocPin('B20'));
-        constrainScalarPort(`${intfPort}_io1_io`, allocPin('A20'));
-        constrainScalarPort(`${intfPort}_ss_io[0]`, allocPin('C20'));
+        const sckPin = findPinForSlot(nodePins, 'SPI_SCK', 0);
+        const mosiPin = findPinForSlot(nodePins, 'SPI_MOSI', 1);
+        const misoPin = findPinForSlot(nodePins, 'SPI_MISO', 2);
+        const ssPin = findPinForSlot(nodePins, 'SPI_SS0', 3);
+        constrainScalarPort(`${intfPort}_sck_io`, claimUserNodePin(sckPin, 'B19'), `${inst} AXI Quad-SPI Master (SCK/MOSI/MISO/SS0)`);
+        constrainScalarPort(`${intfPort}_io0_io`, claimUserNodePin(mosiPin, 'A20'));
+        constrainScalarPort(`${intfPort}_io1_io`, claimUserNodePin(misoPin, 'D19'));
+        constrainScalarPort(`${intfPort}_ss_io[0]`, claimUserNodePin(ssPin, 'D18'));
         break;
       }
 
@@ -604,8 +689,8 @@ function buildExternalPortAndXdcPlan(
           `create_bd_intf_port -mode Master -vlnv xilinx.com:interface:uart_rtl:1.0 ${intfPort}`,
           `connect_bd_intf_net [get_bd_intf_pins ${inst}/UART] [get_bd_intf_ports ${intfPort}]`
         );
-        const rxPin = nodePins.find((p) => p.direction === 'in') || nodePins[0];
-        const txPin = nodePins.find((p) => p.direction === 'out') || nodePins[1];
+        const rxPin = findPinForSlot(nodePins, 'UART_RXD', undefined) || nodePins.find((p) => p.direction === 'in') || nodePins[0];
+        const txPin = findPinForSlot(nodePins, 'UART_TXD', undefined) || nodePins.find((p) => p.direction === 'out') || nodePins[1];
         constrainScalarPort(`${intfPort}_rxd`, claimUserNodePin(rxPin, 'V20'), `${inst} AXI UARTLite RX/TX`);
         constrainScalarPort(`${intfPort}_txd`, claimUserNodePin(txPin, 'U20'));
         break;
@@ -624,7 +709,8 @@ function buildExternalPortAndXdcPlan(
         );
         const defaults = ['W13', 'W14', 'M20', 'M18', 'L16', 'K19', 'A20', 'H16'];
         for (let b = 0; b < width; b++) {
-          const phys = claimUserNodePin(nodePins[b], defaults[b]);
+          const slotPin = findPinForSlot(nodePins, `GPIO_${b}`, b);
+          const phys = claimUserNodePin(slotPin, defaults[b]);
           const portRef = width === 1 ? `${intfPort}_${suffix}[0]` : `${intfPort}_${suffix}[${b}]`;
           constrainScalarPort(portRef, phys, b === 0 ? `${inst} AXI GPIO (${width}-bit)` : undefined);
         }
@@ -632,28 +718,34 @@ function buildExternalPortAndXdcPlan(
       }
 
       case 'i2s_rx': {
+        const sdataPin = findPinForSlot(nodePins, 'I2S_SDATA', 0);
+        const lrclkPin = findPinForSlot(nodePins, 'I2S_LRCLK', 1);
+        const sclkPin = findPinForSlot(nodePins, 'I2S_SCLK', 2);
         registerScalarPort(
           `${slug}_sdata_in`,
           'I',
-          claimUserNodePin(nodePins[0], 'M20'),
+          claimUserNodePin(sdataPin, 'M20'),
           `${inst}/sdata_0_in`,
-          { comment: `${inst} I2S Receiver Pins` }
+          { comment: `${inst} I2S Receiver Pins (SDATA, LRCLK, SCLK)` }
         );
-        registerScalarPort(`${slug}_lrclk`, 'O', allocPin('L16'), `${inst}/lrclk_out`);
-        registerScalarPort(`${slug}_sclk`, 'O', allocPin('K19'), `${inst}/sclk_out`);
+        registerScalarPort(`${slug}_lrclk`, 'O', claimUserNodePin(lrclkPin, 'L16'), `${inst}/lrclk_out`);
+        registerScalarPort(`${slug}_sclk`, 'O', claimUserNodePin(sclkPin, 'K19'), `${inst}/sclk_out`);
         break;
       }
 
       case 'i2s_tx': {
+        const sdataPin = findPinForSlot(nodePins, 'I2S_SDATA', 0);
+        const lrclkPin = findPinForSlot(nodePins, 'I2S_LRCLK', 1);
+        const sclkPin = findPinForSlot(nodePins, 'I2S_SCLK', 2);
         registerScalarPort(
           `${slug}_sdata_out`,
           'O',
-          claimUserNodePin(nodePins[0], 'M18'),
+          claimUserNodePin(sdataPin, 'M18'),
           `${inst}/sdata_0_out`,
-          { comment: `${inst} I2S Transmitter Pins` }
+          { comment: `${inst} I2S Transmitter Pins (SDATA, LRCLK, SCLK)` }
         );
-        registerScalarPort(`${slug}_lrclk`, 'O', allocPin('L19'), `${inst}/lrclk_out`);
-        registerScalarPort(`${slug}_sclk`, 'O', allocPin('M19'), `${inst}/sclk_out`);
+        registerScalarPort(`${slug}_lrclk`, 'O', claimUserNodePin(lrclkPin, 'L19'), `${inst}/lrclk_out`);
+        registerScalarPort(`${slug}_sclk`, 'O', claimUserNodePin(sclkPin, 'L20'), `${inst}/sclk_out`);
         break;
       }
 

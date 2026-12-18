@@ -191,7 +191,7 @@ export default function BoardPinoutPanel({
       signalName: defaultSignal || `${headerGroup}_${ebazPin}`,
       ebazPin,
       headerGroup,
-      ioStandard: ebazPin === 'F19' || ebazPin === 'F20' ? 'LVDS_25' : 'LVCMOS33',
+      ioStandard: 'LVCMOS33',
       direction: headerGroup === 'DATA1' || headerGroup === 'PL_XTAL' ? 'in' : 'out',
     };
     await onSavePins([...pins, newPin]);
@@ -217,31 +217,12 @@ export default function BoardPinoutPanel({
   };
 
   const activeSummaryItems = useMemo(() => {
-    const f19 = activePinMap.get('F19');
-    const f20 = activePinMap.get('F20');
-    const items: Array<{ key: string; text: string; pinsToRemove: string[] }> = [];
-    const consumed = new Set<string>();
-
-    if (f19 && f20) {
-      consumed.add('F19');
-      consumed.add('F20');
-      items.push({
-        key: 'F19/F20',
-        text: 'F19 / F20: DATA1_LVDS (ADC In)',
-        pinsToRemove: ['F19', 'F20'],
-      });
-    }
-
-    for (const p of pins) {
-      if (consumed.has(p.ebazPin.toUpperCase())) continue;
-      items.push({
-        key: `${p.ebazPin}-${p.signalName}`,
-        text: `${p.ebazPin}: ${p.signalName}`,
-        pinsToRemove: [p.ebazPin],
-      });
-    }
-    return items;
-  }, [activePinMap, pins]);
+    return pins.map((p) => ({
+      key: `${p.ebazPin}-${p.signalName}-${p.nodeId}`,
+      text: `${p.ebazPin}: ${p.signalName}`,
+      pinsToRemove: [p.ebazPin.toUpperCase()],
+    }));
+  }, [pins]);
 
   const cardClass = (hasActive = false) =>
     `bg-white/95 rounded-[4px] border overflow-hidden shadow-[0_1px_3px_rgba(15,23,42,0.08)] ${
@@ -945,9 +926,7 @@ export default function BoardPinoutPanel({
                 selectedOptions={[ioStandard]}
                 onOptionSelect={(_, d) => d.optionValue && setIoStandard(d.optionValue)}
               >
-                <Option value="LVCMOS33">LVCMOS33</Option>
-                <Option value="LVDS_25">LVDS_25</Option>
-                <Option value="LVCMOS25">LVCMOS25</Option>
+                <Option value="LVCMOS33">LVCMOS33 (Bank 34/35 3.3V)</Option>
               </Dropdown>
 
               <Dropdown

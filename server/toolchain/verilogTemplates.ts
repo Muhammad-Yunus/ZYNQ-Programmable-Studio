@@ -233,8 +233,8 @@ function generateRtlForModule(moduleName: string): string {
   switch (moduleName) {
     case 'adc_lvds_capture':
       return `// ============================================================================
-// ZYNQ Programmable Studio — 16-bit IQ LVDS ADC Capture (EBAZ4205 DATA1 F19/F20)
-// Module: adc_lvds_capture.v (with AXI4-Lite PS Control & Sample Telemetry)
+// ZYNQ Programmable Studio — AD9226 12-bit Parallel CMOS ADC Capture (DATA1)
+// Module: adc_lvds_capture.v (12x Data + ADC_CLK ODDR Out + OTR Overflow Flag)
 // ============================================================================
 \`timescale 1ns / 1ps
 
@@ -249,8 +249,10 @@ module adc_lvds_capture #(
     input  wire                  aresetn,
 ${S_AXI_PORTS}
 
-    input  wire                  lvds_in_p,
-    input  wire                  lvds_in_n,
+    // Physical AD9226 12-bit Parallel CMOS Interface (EBAZ4205 Bank 34/35 LVCMOS33)
+    input  wire [11:0]           adc_d,
+    input  wire                  adc_otr,
+    output wire                  adc_clk,
 
     (* X_INTERFACE_INFO = "xilinx.com:interface:axis:1.0 M_AXIS TDATA" *)
     output reg  [DATA_WIDTH-1:0] m_axis_tdata,
@@ -261,35 +263,65 @@ ${S_AXI_PORTS}
     (* X_INTERFACE_INFO = "xilinx.com:interface:axis:1.0 M_AXIS TLAST" *)
     output reg                   m_axis_tlast
 );
-${renderAxiLiteRegLogic("32'd1", "32'd1023", "32'd0")}
+    // reg_ctrl[0] = capture enable, reg_ctrl[1] = pack pkt_cnt in upper 16b,
+    // reg_ctrl[2] = offset-binary MSB invert (AD9226 default=1), reg_ctrl[3] = clear OTR latch
+${renderAxiLiteRegLogic("32'd5", "32'd1023", "32'd0")}
 
-    // EBAZ4205 Bank 35 VCCO is 3.3V (LVCMOS33 compatible differential-pair capture)
-    wire lvds_se = lvds_in_p ^ lvds_in_n;
-    reg  [15:0] shift_i;
-    reg  [15:0] shift_q;
-    reg  [15:0] pkt_cnt;
+    // Forward sample clock to AD9226 CLK pin using Xilinx ODDR clock forwarding
+    ODDR #(.DDR_CLK_EDGE("SAME_EDGE"), .SRTYPE("SYNC")) u_adc_clk_oddr (
+        .Q  (adc_clk),
+        .C  (aclk),
+        .CE (reg_ctrl[0]),
+        .D1 (1'b1),
+        .D2 (1'b0),
+        .R  (~aresetn),
+        .S  (1'b0)
+    );
+
+    reg [11:0] adc_d_q;
+    reg        adc_otr_q;
+    reg        otr_latched;
+    reg [15:0] pkt_cnt;
+    reg [30:0] sample_cnt;
+
+    wire signed [11:0] adc_signed_12 = {
+        reg_ctrl[2] ? ~adc_d_q[11] : adc_d_q[11],
+        adc_d_q[10:0]
+    };
+    wire [15:0] adc_i_16 = {{4{adc_signed_12[11]}}, adc_signed_12};
 
     always @(posedge aclk) begin
         if (!aresetn) begin
-            shift_i       <= 16'd0;
-            shift_q       <= 16'd0;
+            adc_d_q       <= 12'd0;
+            adc_otr_q     <= 1'b0;
+            otr_latched   <= 1'b0;
             pkt_cnt       <= 16'd0;
+            sample_cnt    <= 31'd0;
             m_axis_tdata  <= 32'd0;
             m_axis_tvalid <= 1'b0;
             m_axis_tlast  <= 1'b0;
             reg_status    <= 32'd0;
-        end else if (reg_ctrl[0]) begin
-            shift_i <= {shift_i[14:0], lvds_se};
-            shift_q <= {shift_q[14:0], ~lvds_se};
-            if (m_axis_tready || !m_axis_tvalid) begin
-                m_axis_tdata  <= reg_ctrl[1] ? {pkt_cnt, shift_i} : {shift_q, shift_i};
-                m_axis_tvalid <= 1'b1;
-                m_axis_tlast  <= (pkt_cnt >= reg_cfg0[15:0]);
-                pkt_cnt       <= (pkt_cnt >= reg_cfg0[15:0]) ? 16'd0 : (pkt_cnt + 16'd1);
-                reg_status    <= reg_status + 32'd1;
+        end else begin
+            adc_d_q   <= adc_d;
+            adc_otr_q <= adc_otr;
+
+            if (reg_ctrl[3])
+                otr_latched <= adc_otr_q;
+            else if (adc_otr_q)
+                otr_latched <= 1'b1;
+
+            if (reg_ctrl[0]) begin
+                if (m_axis_tready || !m_axis_tvalid) begin
+                    m_axis_tdata  <= reg_ctrl[1] ? {pkt_cnt, adc_i_16} : {16'd0, adc_i_16};
+                    m_axis_tvalid <= 1'b1;
+                    m_axis_tlast  <= (pkt_cnt >= reg_cfg0[15:0]);
+                    pkt_cnt       <= (pkt_cnt >= reg_cfg0[15:0]) ? 16'd0 : (pkt_cnt + 16'd1);
+                    sample_cnt    <= sample_cnt + 31'd1;
+                end
+            end else if (m_axis_tready && m_axis_tvalid) begin
+                m_axis_tvalid <= 1'b0;
             end
-        end else if (m_axis_tready && m_axis_tvalid) begin
-            m_axis_tvalid <= 1'b0;
+            reg_status <= {otr_latched, sample_cnt};
         end
     end
 endmodule
@@ -297,7 +329,7 @@ endmodule
 
     case 'adc_dual_iddr':
       return `// ============================================================================
-// ZYNQ Programmable Studio — Dual-Channel IDDR ADC Capture
+// ZYNQ Programmable Studio — Dual-Channel IDDR ADC Capture (+ Sample Clock Out)
 // Module: adc_dual_iddr.v (with AXI4-Lite PS Control & Sample Telemetry)
 // ============================================================================
 \`timescale 1ns / 1ps
@@ -313,6 +345,7 @@ module adc_dual_iddr #(
     input  wire                  aresetn,
 ${S_AXI_PORTS}
     input  wire [13:0]           ddr_in,
+    output wire                  adc_clk,
 
     (* X_INTERFACE_INFO = "xilinx.com:interface:axis:1.0 M_AXIS TDATA" *)
     output reg  [DATA_WIDTH-1:0] m_axis_tdata,
@@ -324,6 +357,16 @@ ${S_AXI_PORTS}
     output reg                   m_axis_tlast
 );
 ${renderAxiLiteRegLogic("32'd1", "32'd1023", "32'd3")}
+
+    ODDR #(.DDR_CLK_EDGE("SAME_EDGE"), .SRTYPE("SYNC")) u_ddr_adc_clk (
+        .Q  (adc_clk),
+        .C  (aclk),
+        .CE (reg_ctrl[0]),
+        .D1 (1'b1),
+        .D2 (1'b0),
+        .R  (~aresetn),
+        .S  (1'b0)
+    );
 
     wire [13:0] q_rise;
     wire [13:0] q_fall;
@@ -371,8 +414,8 @@ endmodule
 
     case 'dac_oddr_tx':
       return `// ============================================================================
-// ZYNQ Programmable Studio — High-Speed ODDR DAC Transmitter
-// Module: dac_oddr_tx.v (with AXI4-Lite PS Gain & Mute Control)
+// ZYNQ Programmable Studio — High-Speed 14-bit ODDR Parallel DAC (e.g. AD9767)
+// Module: dac_oddr_tx.v (14x Data Outputs + DAC_CLK Output + AXI4-Lite Ctrl)
 // ============================================================================
 \`timescale 1ns / 1ps
 
@@ -394,7 +437,8 @@ ${S_AXI_PORTS}
     (* X_INTERFACE_INFO = "xilinx.com:interface:axis:1.0 S_AXIS TLAST" *)
     input  wire        s_axis_tlast,
 
-    output wire [13:0] dac_out
+    output wire [13:0] dac_out,
+    output wire        dac_clk
 );
 ${renderAxiLiteRegLogic("32'd1", "32'd0", "32'd0")}
 
@@ -415,6 +459,17 @@ ${renderAxiLiteRegLogic("32'd1", "32'd0", "32'd0")}
             reg_status <= reg_status + 32'd1;
         end
     end
+
+    // Inverted phase DAC_CLK so external AD9767/AD9744 latches stable mid-bit data
+    ODDR #(.DDR_CLK_EDGE("SAME_EDGE"), .SRTYPE("SYNC")) u_dac_clk_oddr (
+        .Q  (dac_clk),
+        .C  (aclk),
+        .CE (reg_ctrl[0]),
+        .D1 (1'b0),
+        .D2 (1'b1),
+        .R  (~aresetn),
+        .S  (1'b0)
+    );
 
     genvar k;
     generate
@@ -573,8 +628,8 @@ endmodule
 
     case 'pdm_cic_decim':
       return `// ============================================================================
-// ZYNQ Programmable Studio — PDM Microphone CIC Decimation Filter (64x)
-// Module: pdm_cic_decim.v
+// ZYNQ Programmable Studio — PDM MEMS Microphone + 64x CIC Decimation Filter
+// Module: pdm_cic_decim.v (Generates 3.125 MHz pdm_clk & captures pdm_in)
 // ============================================================================
 \`timescale 1ns / 1ps
 
@@ -585,6 +640,7 @@ module pdm_cic_decim (
     (* X_INTERFACE_INFO = "xilinx.com:signal:reset:1.0 aresetn RST" *)
     (* X_INTERFACE_PARAMETER = "XIL_INTERFACENAME aresetn, POLARITY ACTIVE_LOW" *)
     input  wire        aresetn,
+    output reg         pdm_clk,
     input  wire        pdm_in,
 
     (* X_INTERFACE_INFO = "xilinx.com:interface:axis:1.0 M_AXIS TDATA" *)
@@ -597,11 +653,14 @@ module pdm_cic_decim (
     output reg         m_axis_tlast
 );
     reg signed [23:0] integ1, integ2, diff1_d, diff2_d;
+    reg [3:0] clk_div;
     reg [5:0] dec_cnt;
     reg [7:0] frame_cnt;
 
     always @(posedge aclk) begin
         if (!aresetn) begin
+            pdm_clk       <= 1'b0;
+            clk_div       <= 4'd0;
             integ1        <= 24'sd0;
             integ2        <= 24'sd0;
             diff1_d       <= 24'sd0;
@@ -612,18 +671,30 @@ module pdm_cic_decim (
             m_axis_tvalid <= 1'b0;
             m_axis_tlast  <= 1'b0;
         end else begin
-            integ1 <= integ1 + (pdm_in ? 24'sd1 : -24'sd1);
-            integ2 <= integ2 + integ1;
-            dec_cnt <= dec_cnt + 6'd1;
+            clk_div <= clk_div + 4'd1;
+            if (clk_div == 4'd7) begin
+                pdm_clk <= ~pdm_clk;
+                clk_div <= 4'd0;
+                // Sample PDM bitstream once per PDM_CLK rising edge
+                if (!pdm_clk) begin
+                    integ1  <= integ1 + (pdm_in ? 24'sd1 : -24'sd1);
+                    integ2  <= integ2 + integ1;
+                    dec_cnt <= dec_cnt + 6'd1;
 
-            if (dec_cnt == 6'd63) begin
-                diff1_d <= integ2;
-                diff2_d <= integ2 - diff1_d;
-                if (m_axis_tready || !m_axis_tvalid) begin
-                    m_axis_tdata  <= {{8{diff2_d[23]}}, diff2_d};
-                    m_axis_tvalid <= 1'b1;
-                    m_axis_tlast  <= (frame_cnt == 8'd255);
-                    frame_cnt     <= frame_cnt + 8'd1;
+                    if (dec_cnt == 6'd63) begin
+                        diff1_d <= integ2;
+                        diff2_d <= integ2 - diff1_d;
+                        if (m_axis_tready || !m_axis_tvalid) begin
+                            m_axis_tdata  <= {{8{diff2_d[23]}}, diff2_d};
+                            m_axis_tvalid <= 1'b1;
+                            m_axis_tlast  <= (frame_cnt == 8'd255);
+                            frame_cnt     <= frame_cnt + 8'd1;
+                        end
+                    end else if (m_axis_tready && m_axis_tvalid) begin
+                        m_axis_tvalid <= 1'b0;
+                    end
+                end else if (m_axis_tready && m_axis_tvalid) begin
+                    m_axis_tvalid <= 1'b0;
                 end
             end else if (m_axis_tready && m_axis_tvalid) begin
                 m_axis_tvalid <= 1'b0;
@@ -698,7 +769,7 @@ endmodule
 
     case 'tdm_audio_8ch':
       return `// ============================================================================
-// ZYNQ Programmable Studio — 8-Channel TDM Audio Deserializer + AXI4-Lite Ctrl
+// ZYNQ Programmable Studio — 8-Ch Serial TDM Audio Bus (SDATA + BCLK + FSYNC)
 // Module: tdm_audio_8ch.v
 // ============================================================================
 \`timescale 1ns / 1ps
@@ -713,8 +784,9 @@ module tdm_audio_8ch #(
     (* X_INTERFACE_PARAMETER = "XIL_INTERFACENAME aresetn, POLARITY ACTIVE_LOW" *)
     input  wire                  aresetn,
 ${S_AXI_PORTS}
-    input  wire [7:0]            ext_data_in,
-    input  wire                  ext_sync_in,
+    input  wire                  tdm_sdata,
+    output reg                   tdm_bclk,
+    output reg                   tdm_fsync,
 
     (* X_INTERFACE_INFO = "xilinx.com:interface:axis:1.0 M_AXIS TDATA" *)
     output reg  [DATA_WIDTH-1:0] m_axis_tdata,
@@ -725,31 +797,65 @@ ${S_AXI_PORTS}
     (* X_INTERFACE_INFO = "xilinx.com:interface:axis:1.0 M_AXIS TLAST" *)
     output reg                   m_axis_tlast
 );
-${renderAxiLiteRegLogic("32'd1", "32'h000000FF", "32'd24")}
-    reg [2:0] slot_idx;
+${renderAxiLiteRegLogic("32'd1", "32'h000000FF", "32'd4")}
+    reg [7:0]  bclk_div;
+    reg [4:0]  bit_cnt;
+    reg [2:0]  slot_idx;
+    reg [31:0] shift_reg;
+
+    wire [7:0] div_limit = (reg_cfg1[7:0] > 8'd1) ? (reg_cfg1[7:0] - 8'd1) : 8'd3;
 
     always @(posedge aclk) begin
         if (!aresetn) begin
+            tdm_bclk      <= 1'b0;
+            tdm_fsync     <= 1'b0;
+            bclk_div      <= 8'd0;
+            bit_cnt       <= 5'd0;
+            slot_idx      <= 3'd0;
+            shift_reg     <= 32'd0;
             m_axis_tdata  <= 32'd0;
             m_axis_tvalid <= 1'b0;
             m_axis_tlast  <= 1'b0;
-            slot_idx      <= 3'd0;
             reg_status    <= 32'd0;
         end else if (reg_ctrl[0]) begin
-            if (m_axis_tready || !m_axis_tvalid) begin
-                if (ext_sync_in) begin
-                    m_axis_tdata  <= {5'd0, slot_idx, ext_data_in, 16'd0};
-                    m_axis_tvalid <= reg_cfg0[slot_idx];
-                    m_axis_tlast  <= (slot_idx == 3'd7);
-                    slot_idx      <= slot_idx + 3'd1;
-                    if (reg_cfg0[slot_idx])
-                        reg_status <= reg_status + 32'd1;
+            if (bclk_div >= div_limit) begin
+                bclk_div <= 8'd0;
+                tdm_bclk <= ~tdm_bclk;
+
+                if (!tdm_bclk) begin
+                    // BCLK rising edge: latch incoming serial TDM bit
+                    shift_reg <= {shift_reg[30:0], tdm_sdata};
+                    if (bit_cnt == 5'd31) begin
+                        bit_cnt <= 5'd0;
+                        if (m_axis_tready || !m_axis_tvalid) begin
+                            m_axis_tdata  <= {5'd0, slot_idx, shift_reg[22:0], tdm_sdata};
+                            m_axis_tvalid <= reg_cfg0[slot_idx];
+                            m_axis_tlast  <= (slot_idx == 3'd7);
+                            if (reg_cfg0[slot_idx])
+                                reg_status <= reg_status + 32'd1;
+                        end
+                        slot_idx <= slot_idx + 3'd1;
+                    end else begin
+                        bit_cnt <= bit_cnt + 5'd1;
+                        if (m_axis_tready && m_axis_tvalid)
+                            m_axis_tvalid <= 1'b0;
+                    end
                 end else begin
-                    m_axis_tvalid <= 1'b0;
+                    // BCLK falling edge: drive 1-BCLK FSYNC pulse at start of slot 0
+                    tdm_fsync <= (slot_idx == 3'd0 && bit_cnt == 5'd0);
+                    if (m_axis_tready && m_axis_tvalid)
+                        m_axis_tvalid <= 1'b0;
                 end
+            end else begin
+                bclk_div <= bclk_div + 8'd1;
+                if (m_axis_tready && m_axis_tvalid)
+                    m_axis_tvalid <= 1'b0;
             end
-        end else if (m_axis_tready && m_axis_tvalid) begin
-            m_axis_tvalid <= 1'b0;
+        end else begin
+            tdm_bclk  <= 1'b0;
+            tdm_fsync <= 1'b0;
+            if (m_axis_tready && m_axis_tvalid)
+                m_axis_tvalid <= 1'b0;
         end
     end
 endmodule
@@ -757,8 +863,8 @@ endmodule
 
     case 'dvp_cam_capture':
       return `// ============================================================================
-// ZYNQ Programmable Studio — DVP CMOS Camera 8-bit Pixel Packer
-// Module: dvp_cam_capture.v
+// ZYNQ Programmable Studio — OV7670 / OV5640 8-bit DVP CMOS Camera Capture
+// Module: dvp_cam_capture.v (D[7:0] + PCLK + VSYNC + HREF + 25MHz XCLK Out)
 // ============================================================================
 \`timescale 1ns / 1ps
 
@@ -771,8 +877,13 @@ module dvp_cam_capture #(
     (* X_INTERFACE_INFO = "xilinx.com:signal:reset:1.0 aresetn RST" *)
     (* X_INTERFACE_PARAMETER = "XIL_INTERFACENAME aresetn, POLARITY ACTIVE_LOW" *)
     input  wire                  aresetn,
-    input  wire [7:0]            ext_data_in,
-    input  wire                  ext_sync_in,
+
+    // Real OV7670 / OV5640 DVP Camera Pins
+    input  wire [7:0]            cam_d,
+    input  wire                  cam_pclk,
+    input  wire                  cam_vsync,
+    input  wire                  cam_href,
+    output reg                   cam_xclk,
 
     (* X_INTERFACE_INFO = "xilinx.com:interface:axis:1.0 M_AXIS TDATA" *)
     output reg  [DATA_WIDTH-1:0] m_axis_tdata,
@@ -783,34 +894,59 @@ module dvp_cam_capture #(
     (* X_INTERFACE_INFO = "xilinx.com:interface:axis:1.0 M_AXIS TLAST" *)
     output reg                   m_axis_tlast
 );
+    reg [2:0]  pclk_sync;
+    reg [1:0]  vsync_sync, href_sync;
+    reg [7:0]  d_sync1, d_sync2;
     reg [15:0] rgb565_shift;
     reg        byte_phase;
-    reg [9:0]  px_cnt;
+
+    wire pclk_rise  = (pclk_sync[2:1] == 2'b01);
+    wire vsync_cur  = vsync_sync[1];
+    wire href_cur   = href_sync[1];
+    wire href_fall  = (href_sync == 2'b10);
 
     always @(posedge aclk) begin
         if (!aresetn) begin
+            cam_xclk      <= 1'b0;
+            pclk_sync     <= 3'd0;
+            vsync_sync    <= 2'd0;
+            href_sync     <= 2'd0;
+            d_sync1       <= 8'd0;
+            d_sync2       <= 8'd0;
             rgb565_shift  <= 16'd0;
             byte_phase    <= 1'b0;
-            px_cnt        <= 10'd0;
             m_axis_tdata  <= 32'd0;
             m_axis_tvalid <= 1'b0;
             m_axis_tlast  <= 1'b0;
-        end else if (ext_sync_in) begin
-            if (!byte_phase) begin
-                rgb565_shift <= {rgb565_shift[7:0], ext_data_in};
-                byte_phase   <= 1'b1;
+        end else begin
+            // 25 MHz sensor master clock output (when aclk = 50 MHz)
+            cam_xclk   <= ~cam_xclk;
+            pclk_sync  <= {pclk_sync[1:0], cam_pclk};
+            vsync_sync <= {vsync_sync[0], cam_vsync};
+            href_sync  <= {href_sync[0], cam_href};
+            d_sync1    <= cam_d;
+            d_sync2    <= d_sync1;
+
+            if (vsync_cur) begin
+                byte_phase <= 1'b0;
                 if (m_axis_tready && m_axis_tvalid)
                     m_axis_tvalid <= 1'b0;
-            end else if (m_axis_tready || !m_axis_tvalid) begin
-                rgb565_shift  <= {rgb565_shift[7:0], ext_data_in};
-                byte_phase    <= 1'b0;
-                m_axis_tdata  <= {8'hFF, rgb565_shift[7:3], 3'b0, rgb565_shift[2:0], ext_data_in[7:5], 2'b0, ext_data_in[4:0], 3'b0};
-                m_axis_tvalid <= 1'b1;
-                m_axis_tlast  <= (px_cnt == 10'd639);
-                px_cnt        <= (px_cnt == 10'd639) ? 10'd0 : (px_cnt + 10'd1);
+            end else if (pclk_rise && href_cur) begin
+                if (!byte_phase) begin
+                    rgb565_shift <= {rgb565_shift[7:0], d_sync2};
+                    byte_phase   <= 1'b1;
+                    if (m_axis_tready && m_axis_tvalid)
+                        m_axis_tvalid <= 1'b0;
+                end else if (m_axis_tready || !m_axis_tvalid) begin
+                    rgb565_shift  <= {rgb565_shift[7:0], d_sync2};
+                    byte_phase    <= 1'b0;
+                    m_axis_tdata  <= {8'hFF, rgb565_shift[7:3], 3'b0, rgb565_shift[2:0], d_sync2[7:5], 2'b0, d_sync2[4:0], 3'b0};
+                    m_axis_tvalid <= 1'b1;
+                    m_axis_tlast  <= href_fall;
+                end
+            end else if (m_axis_tready && m_axis_tvalid) begin
+                m_axis_tvalid <= 1'b0;
             end
-        end else if (m_axis_tready && m_axis_tvalid) begin
-            m_axis_tvalid <= 1'b0;
         end
     end
 endmodule

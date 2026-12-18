@@ -721,6 +721,32 @@ uint32_t ${inst}_ReadStatus(${inst}_Drv_t *Inst) {
           pollCall: `${inst}_ReadStatus(&x${inst});`,
         };
 
+      case 'adc_capture':
+        return buildAxiLiteRtlDriver(
+          inst,
+          node,
+          'DMA Packet Length (Samples - 1)',
+          'Reserved',
+          `uint8_t  ${inst}_HasOverflow(${inst}_Drv_t *Inst);\nvoid     ${inst}_ClearOverflow(${inst}_Drv_t *Inst);\nuint32_t ${inst}_GetSampleCount(${inst}_Drv_t *Inst);\n`,
+          `\nuint8_t ${inst}_HasOverflow(${inst}_Drv_t *Inst) {\n    return (uint8_t)((${inst}_ReadStatus(Inst) >> 31) & 0x1U);\n}\nvoid ${inst}_ClearOverflow(${inst}_Drv_t *Inst) {\n    if (!Inst || !Inst->BaseAddr) return;\n    uint32_t ctrl = Xil_In32(Inst->BaseAddr + ${upper}_REG_CTRL_OFFSET);\n    Xil_Out32(Inst->BaseAddr + ${upper}_REG_CTRL_OFFSET, ctrl | 0x08U);\n    Xil_Out32(Inst->BaseAddr + ${upper}_REG_CTRL_OFFSET, ctrl & ~0x08U);\n}\nuint32_t ${inst}_GetSampleCount(${inst}_Drv_t *Inst) {\n    return ${inst}_ReadStatus(Inst) & 0x7FFFFFFFU;\n}\n`,
+          '1023U',
+          '0U',
+          'AXI4-Lite AD9226 12-bit Parallel ADC Driver (OTR Overflow Flag + Sample Telemetry)'
+        );
+
+      case 'tdm_audio':
+        return buildAxiLiteRtlDriver(
+          inst,
+          node,
+          'Active Slot Mask (Bit 0..7)',
+          'BCLK Clock Divider Half-Period',
+          `void     ${inst}_SetSlotMask(${inst}_Drv_t *Inst, uint8_t SlotMask, uint8_t BclkDiv);\n`,
+          `\nvoid ${inst}_SetSlotMask(${inst}_Drv_t *Inst, uint8_t SlotMask, uint8_t BclkDiv) {\n    ${inst}_Configure(Inst, (uint32_t)SlotMask, (uint32_t)BclkDiv);\n}\n`,
+          '0x000000FFU',
+          '4U',
+          'AXI4-Lite 8-Channel Serial TDM Audio Driver (SDATA + BCLK + FSYNC)'
+        );
+
       default:
         return buildAxiLiteRtlDriver(
           inst,
