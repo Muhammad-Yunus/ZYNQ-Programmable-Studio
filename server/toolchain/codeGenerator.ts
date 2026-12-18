@@ -49,11 +49,12 @@ const EBAZ_SPARE_PL_PINS = [
   // DATA2 (J5)
   'K19', 'L16', 'L19', 'M18', 'M19', 'M20', 'N17', 'P18',
   // DATA3 (J6)
-  'V20', 'U20', 'P19', 'R19', 'T20', 'U19', 'P20', 'T19',
+  'V20', 'U20', 'P19', 'R18', 'R19', 'T20', 'U19', 'P20', 'T19', 'N20',
   // Onboard LEDs
   'W13', 'W14',
-  // Extra Bank 35 xc7z010clg400 spare pads if a large multi-bus design exceeds 38 external IOs
+  // Extra verified Bank 34/35 xc7z010clg400 PL pads if a large multi-bus design exceeds header pins
   'E17', 'E18', 'F16', 'F17', 'G17', 'G18', 'J20', 'L17', 'L20', 'M17',
+  'R16', 'R17', 'T16', 'T17', 'U17',
 ];
 
 const EMIO_ETH_RESERVED_PINS = new Set([
@@ -123,7 +124,7 @@ function getBdResetPins(node: SchematicNode): string[] {
     case 'axi_uartlite':
     case 'gpio_pin':
     case 'xadc_wiz':
-      return ['s_axi_aresetn'];
+      return ['s_axi_aresetn', 'm_axis_resetn'];
     case 'i2s_rx':
       return ['s_axi_ctrl_aresetn', 'm_axis_aud_aresetn'];
     case 'i2s_tx':
@@ -312,7 +313,9 @@ function buildExternalPortAndXdcPlan(
         return cand;
       }
     }
-    return 'A20';
+    throw new Error(
+      `EBAZ4205 PL I/O pin budget exhausted (all ${EBAZ_SPARE_PL_PINS.length} spare Bank 34/35 pins are assigned). Reduce external PL bus width or reuse headers.`
+    );
   };
 
   const constrainScalarPort = (portName: string, ebazPin: string, comment?: string) => {
@@ -418,6 +421,7 @@ function buildExternalPortAndXdcPlan(
   };
 
   // 2. Wire every PL cell that exposes external FPGA pins
+  let emioGmiiWired = false;
   for (const node of plNodes) {
     const inst = sanitizeId(node.instanceName || node.label);
     const nodePins = pinsForNode(node.id);
@@ -654,6 +658,11 @@ function buildExternalPortAndXdcPlan(
       }
 
       case 'emio_gmii': {
+        if (emioGmiiWired) {
+          tclLines.push(`# Skipping duplicate EMIO_GMII external PHY ports for ${inst} (PS7 has single ENET0 EMIO)`);
+          break;
+        }
+        emioGmiiWired = true;
         tclLines.push(
           `# Wire PS7 ENET0 EMIO GMII to EBAZ4205 IP101GA PHY bridge (${inst})`,
           `safe_connect_net processing_system7_0/ENET0_GMII_TX_EN ${inst}/enet0_gmii_tx_en`,
@@ -762,15 +771,18 @@ create_bd_cell -type module -reference ${rtlMod} ${inst}`;
 create_bd_cell -type ip -vlnv ${vlnv} ${inst}
 set_property -dict [list CONFIG.C_BUF_TYPE {BUFG}] [get_bd_cells ${inst}]`;
 
-    case 'clock_wiz':
+    case 'clock_wiz': {
+      const inFreqStr = Number(wizInMhz || 50).toFixed(3);
+      const outFreqStr = Number(cfg.clockFreqMhz || 125).toFixed(3);
       return `# [PL] MMCM / PLL Clock Wizard (${node.label})
 create_bd_cell -type ip -vlnv ${vlnv} ${inst}
 set_property -dict [list \\
   CONFIG.PRIM_SOURCE {${wizFromPin ? 'Single_ended_clock_capable_pin' : 'Global_buffer'}} \\
-  CONFIG.PRIM_IN_FREQ {${wizInMhz}.000} \\
-  CONFIG.CLKOUT1_REQUESTED_OUT_FREQ {${Number(cfg.clockFreqMhz || 125)}.000} \\
+  CONFIG.PRIM_IN_FREQ {${inFreqStr}} \\
+  CONFIG.CLKOUT1_REQUESTED_OUT_FREQ {${outFreqStr}} \\
   CONFIG.RESET_TYPE {ACTIVE_LOW} \\
 ] [get_bd_cells ${inst}]`;
+    }
 
     case 'proc_reset':
       return `# [PL] Processor System Reset (${node.label})
@@ -795,17 +807,19 @@ set_property -dict [list \\
       const burst = clampPow2(cfg.burstLength, 2, 256, 32);
       const incMm2s = vdmaMode.mm2s ? 1 : 0;
       const incS2mm = vdmaMode.s2mm ? 1 : 0;
+      const mm2sProps = incMm2s
+        ? `  CONFIG.c_mm2s_max_burst_length {${burst}} \\\n  CONFIG.c_m_axis_mm2s_tdata_width {32} \\`
+        : '';
+      const s2mmProps = incS2mm
+        ? `  CONFIG.c_s2mm_max_burst_length {${burst}} \\\n  CONFIG.c_s_axis_s2mm_tdata_width {32} \\`
+        : '';
       return `# [PL] AXI Video DMA (${node.label} @ ${cfg.baseAddress || '0x43000000'})
 create_bd_cell -type ip -vlnv ${vlnv} ${inst}
 set_property -dict [list \\
   CONFIG.c_num_fstores {3} \\
   CONFIG.c_include_mm2s {${incMm2s}} \\
   CONFIG.c_include_s2mm {${incS2mm}} \\
-  CONFIG.c_mm2s_max_burst_length {${burst}} \\
-  CONFIG.c_s2mm_max_burst_length {${burst}} \\
-  CONFIG.c_m_axis_mm2s_tdata_width {32} \\
-  CONFIG.c_s_axis_s2mm_tdata_width {32} \\
-] [get_bd_cells ${inst}]`;
+${mm2sProps ? mm2sProps + '\n' : ''}${s2mmProps ? s2mmProps + '\n' : ''}] [get_bd_cells ${inst}]`;
     }
 
     case 'fifo_buffer': {
@@ -833,10 +847,12 @@ set_property -dict [list \\
   CONFIG.Output_Width {16} \\
   CONFIG.DATA_Has_TLAST {Packet_Framing} \\
   CONFIG.Has_ARESETn {true} \\
-] [get_bd_cells ${inst}]`;
+] [get_bd_cells ${inst}]
+catch { set_property CONFIG.M_DATA_Has_TREADY {true} [get_bd_cells ${inst}] }`;
 
     case 'fft_pl_ip': {
-      const xfftLen = clampPow2(cfg.fftSize, 8, 65536, 2048);
+      // Cap at 8192-pt so pipelined_streaming_io fits inside Zynq-7010's 60 BRAM36k blocks
+      const xfftLen = clampPow2(cfg.fftSize, 8, 8192, 2048);
       return `# [PL] Xilinx Pipelined FFT (${node.label}, ${xfftLen}-pt)
 create_bd_cell -type ip -vlnv ${vlnv} ${inst}
 set_property -dict [list \\
@@ -857,6 +873,7 @@ set_property -dict [list \\
   CONFIG.Fixed_Or_Initial_Rate {64} \\
   CONFIG.Number_Of_Channels {1} \\
   CONFIG.Input_Data_Width {32} \\
+  CONFIG.Quantization {Truncation} \\
   CONFIG.Output_Data_Width {32} \\
 ] [get_bd_cells ${inst}]
 catch { set_property CONFIG.Has_ARESETN {true} [get_bd_cells ${inst}] }`;
@@ -921,10 +938,13 @@ set_property -dict [list CONFIG.IIC_FREQ_KHZ {400}] [get_bd_cells ${inst}]`;
 create_bd_cell -type ip -vlnv ${vlnv} ${inst}
 set_property -dict [list CONFIG.C_SPI_MODE {0} CONFIG.C_SCK_RATIO {4} CONFIG.C_USE_STARTUP {0}] [get_bd_cells ${inst}]`;
 
-    case 'axi_uartlite':
+    case 'axi_uartlite': {
+      // At 50MHz, 921600 exceeds axi_uartlite's 3% clock-divider tolerance; use 115200 below 100MHz
+      const safeBaud = cellClkMhz >= 100 ? 921600 : 115200;
       return `# [PL] AXI UARTLite (${node.label} @ ${cfg.baseAddress || '0x42C00000'})
 create_bd_cell -type ip -vlnv ${vlnv} ${inst}
-set_property -dict [list CONFIG.C_BAUDRATE {921600} CONFIG.C_DATA_BITS {8}] [get_bd_cells ${inst}]`;
+set_property -dict [list CONFIG.C_BAUDRATE {${safeBaud}} CONFIG.C_DATA_BITS {8}] [get_bd_cells ${inst}]`;
+    }
 
     case 'gpio_pin': {
       const nodePins = pins.filter(
@@ -950,11 +970,12 @@ set_property -dict [list \\
   CONFIG.ENABLE_AXI {true} \\
   CONFIG.ENABLE_AXI4STREAM {true} \\
   CONFIG.CHANNEL_ENABLE_TEMPERATURE {true} \\
+  CONFIG.CHANNEL_ENABLE_VP_VN {false} \\
   CONFIG.OT_ALARM {true} \\
 ] [get_bd_cells ${inst}]`;
 
     case 'ila_probe': {
-      const depth = clampPow2(cfg.bufferSize, 1024, 65536, 4096);
+      const depth = clampPow2(cfg.bufferSize, 1024, 16384, 4096);
       if (ilaUseAxi) {
         return `# [PL] Integrated Logic Analyzer AXI4-Stream Monitor (${node.label})
 create_bd_cell -type ip -vlnv ${vlnv} ${inst}
@@ -1165,8 +1186,15 @@ export function generateVivadoTcl(
     if (srcDomain === 'pl' && tgtDomain === 'ps') {
       const sPin = resolveBdEdgePins(src, e.sourceHandle, 'source', ilaNodesWithAxiStream.has(src.id));
       if (e.signalType === 'irq' && sPin?.kind === 'net') {
-        if (!irqSources.includes(`[get_bd_pins ${sPin.path}]`)) {
-          irqSources.push(`[get_bd_pins ${sPin.path}]`);
+        let irqPath = sPin.path;
+        if (src.type === 'axi_vdma') {
+          const mode = vdmaModeById.get(src.id);
+          if (mode && !mode.mm2s && mode.s2mm) {
+            irqPath = `${sanitizeId(src.instanceName || src.label)}/s2mm_introut`;
+          }
+        }
+        if (!irqSources.includes(`[get_bd_pins ${irqPath}]`)) {
+          irqSources.push(`[get_bd_pins ${irqPath}]`);
         }
       } else if (sPin?.kind === 'intf' && src.type === 'dma_controller') {
         if (!hp0Masters.includes(sPin.path)) {
@@ -1280,7 +1308,8 @@ export function generateVivadoTcl(
       }
     }
     if (plNode.type === 'i2s_rx' || plNode.type === 'i2s_tx') {
-      clkResetLines.push(`safe_connect_net rst_ps7_0_${ps7FclkMhz}M/peripheral_reset ${inst}/aud_mrst`);
+      const activeHighRst = dom.rstNet.replace(/peripheral_aresetn$/, 'peripheral_reset');
+      clkResetLines.push(`safe_connect_net ${activeHighRst} ${inst}/aud_mrst`);
     }
   }
 
@@ -1417,6 +1446,22 @@ export function generateVivadoTcl(
       );
     } else if (plNode.type === 'ila_probe' && !ilaNodesWithAxiStream.has(plNode.id)) {
       dynamicWireLines.push(`safe_connect_net processing_system7_0/FCLK_RESET0_N ${inst}/probe0`);
+    } else if (plNode.type === 'fft_pl_ip') {
+      // xfft:9.1 requires S_AXIS_CONFIG valid/data tied cleanly to prevent [BD 41-759]
+      const cfgVld = `const_${inst.toLowerCase()}_cfgvld`;
+      const cfgDat = `const_${inst.toLowerCase()}_cfgdat`;
+      dynamicWireLines.push(
+        `create_bd_cell -type ip -vlnv xilinx.com:ip:xlconstant:1.1 ${cfgVld}`,
+        `set_property -dict [list CONFIG.CONST_WIDTH {1} CONFIG.CONST_VAL {0}] [get_bd_cells ${cfgVld}]`,
+        `safe_connect_net ${cfgVld}/dout ${inst}/s_axis_config_tvalid`,
+        `set ${inst}_cfg_pin [get_bd_pins -quiet ${inst}/s_axis_config_tdata]`,
+        `if {$${inst}_cfg_pin ne ""} {`,
+        `    set ${inst}_cfg_w [expr {[get_property LEFT $${inst}_cfg_pin] - [get_property RIGHT $${inst}_cfg_pin] + 1}]`,
+        `    create_bd_cell -type ip -vlnv xilinx.com:ip:xlconstant:1.1 ${cfgDat}`,
+        `    set_property -dict [list CONFIG.CONST_WIDTH $${inst}_cfg_w CONFIG.CONST_VAL {0}] [get_bd_cells ${cfgDat}]`,
+        `    connect_bd_net [get_bd_pins ${cfgDat}/dout] $${inst}_cfg_pin`,
+        `}`
+      );
     }
 
     // Check required AXI4-Stream slave pins left unconnected so validate_bd_design never hits [BD 41-759]
@@ -1473,8 +1518,9 @@ export function generateVivadoTcl(
       case 'i2s_rx':
       case 'i2s_tx':
         return `${inst}/S_AXI_CTRL`;
-      case 'axi_iic':
       case 'axi_qspi':
+        return `${inst}/AXI_LITE`;
+      case 'axi_iic':
       case 'axi_uartlite':
       case 'gpio_pin':
         return `${inst}/S_AXI`;
@@ -1495,6 +1541,7 @@ export function generateVivadoTcl(
       `    set target_pin [get_bd_intf_pins -quiet $preferred_pin]`,
       `    if {$target_pin eq ""} { set target_pin [get_bd_intf_pins -quiet "$cell_inst/S_AXI_LITE"] }`,
       `    if {$target_pin eq ""} { set target_pin [get_bd_intf_pins -quiet "$cell_inst/s_axi_lite"] }`,
+      `    if {$target_pin eq ""} { set target_pin [get_bd_intf_pins -quiet "$cell_inst/AXI_LITE"] }`,
       `    if {$target_pin eq ""} { set target_pin [get_bd_intf_pins -quiet "$cell_inst/S_AXI_CTRL"] }`,
       `    if {$target_pin eq ""} { set target_pin [get_bd_intf_pins -quiet "$cell_inst/S_AXI"] }`,
       `    if {$target_pin ne ""} { connect_bd_intf_net [get_bd_intf_pins $m_axi] $target_pin }`,

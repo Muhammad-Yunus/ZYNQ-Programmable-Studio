@@ -180,7 +180,7 @@ export const ALL_ASSIGNABLE_EBAZ_PINS: EbazPinOption[] = [
         pin: p.pin,
         headerGroup: hdr.id as HeaderGroup,
         label: `${p.pin} — ${hdr.id} Header (${p.diffTop || p.diffBottom || ''})`,
-        defaultIoStandard: p.pin === 'F19' || p.pin === 'F20' ? 'LVDS_25' : 'LVCMOS33',
+        defaultIoStandard: 'LVCMOS33',
       }))
   ),
   ...EBAZ_ETHERNET_EMIO_PINS.map((p) => ({

@@ -351,15 +351,19 @@ ${renderAxiLiteRegLogic("32'd1", "32'd1023", "32'd3")}
             m_axis_tlast  <= 1'b0;
             sample_idx    <= 16'd0;
             reg_status    <= 32'd0;
-        end else if (reg_ctrl[0] && (m_axis_tready || !m_axis_tvalid)) begin
-            m_axis_tdata  <= {
-                reg_cfg1[1] ? {{2{q_fall[13]}}, q_fall} : 16'd0,
-                reg_cfg1[0] ? {{2{q_rise[13]}}, q_rise} : 16'd0
-            };
-            m_axis_tvalid <= 1'b1;
-            m_axis_tlast  <= (sample_idx >= reg_cfg0[15:0]);
-            sample_idx    <= (sample_idx >= reg_cfg0[15:0]) ? 16'd0 : (sample_idx + 16'd1);
-            reg_status    <= reg_status + 32'd1;
+        end else if (reg_ctrl[0]) begin
+            if (m_axis_tready || !m_axis_tvalid) begin
+                m_axis_tdata  <= {
+                    reg_cfg1[1] ? {{2{q_fall[13]}}, q_fall} : 16'd0,
+                    reg_cfg1[0] ? {{2{q_rise[13]}}, q_rise} : 16'd0
+                };
+                m_axis_tvalid <= 1'b1;
+                m_axis_tlast  <= (sample_idx >= reg_cfg0[15:0]);
+                sample_idx    <= (sample_idx >= reg_cfg0[15:0]) ? 16'd0 : (sample_idx + 16'd1);
+                reg_status    <= reg_status + 32'd1;
+            end
+        end else if (m_axis_tready && m_axis_tvalid) begin
+            m_axis_tvalid <= 1'b0;
         end
     end
 endmodule
@@ -668,8 +672,25 @@ module rgb2dvi_tmds (
             tmds_rgb_bit <= {^s_axis_tdata[23:16], ^s_axis_tdata[15:8], ^s_axis_tdata[7:0]};
     end
 
-    assign tmds_clk_p  = aclk;
-    assign tmds_clk_n  = ~aclk;
+    ODDR #(.DDR_CLK_EDGE("SAME_EDGE"), .SRTYPE("SYNC")) u_tmds_clk_p (
+        .Q  (tmds_clk_p),
+        .C  (aclk),
+        .CE (1'b1),
+        .D1 (1'b1),
+        .D2 (1'b0),
+        .R  (~aresetn),
+        .S  (1'b0)
+    );
+    ODDR #(.DDR_CLK_EDGE("SAME_EDGE"), .SRTYPE("SYNC")) u_tmds_clk_n (
+        .Q  (tmds_clk_n),
+        .C  (aclk),
+        .CE (1'b1),
+        .D1 (1'b0),
+        .D2 (1'b1),
+        .R  (~aresetn),
+        .S  (1'b0)
+    );
+
     assign tmds_data_p = tmds_rgb_bit;
     assign tmds_data_n = ~tmds_rgb_bit;
 endmodule
@@ -714,17 +735,21 @@ ${renderAxiLiteRegLogic("32'd1", "32'h000000FF", "32'd24")}
             m_axis_tlast  <= 1'b0;
             slot_idx      <= 3'd0;
             reg_status    <= 32'd0;
-        end else if (reg_ctrl[0] && (m_axis_tready || !m_axis_tvalid)) begin
-            if (ext_sync_in) begin
-                m_axis_tdata  <= {5'd0, slot_idx, ext_data_in, 16'd0};
-                m_axis_tvalid <= reg_cfg0[slot_idx];
-                m_axis_tlast  <= (slot_idx == 3'd7);
-                slot_idx      <= slot_idx + 3'd1;
-                if (reg_cfg0[slot_idx])
-                    reg_status <= reg_status + 32'd1;
-            end else begin
-                m_axis_tvalid <= 1'b0;
+        end else if (reg_ctrl[0]) begin
+            if (m_axis_tready || !m_axis_tvalid) begin
+                if (ext_sync_in) begin
+                    m_axis_tdata  <= {5'd0, slot_idx, ext_data_in, 16'd0};
+                    m_axis_tvalid <= reg_cfg0[slot_idx];
+                    m_axis_tlast  <= (slot_idx == 3'd7);
+                    slot_idx      <= slot_idx + 3'd1;
+                    if (reg_cfg0[slot_idx])
+                        reg_status <= reg_status + 32'd1;
+                end else begin
+                    m_axis_tvalid <= 1'b0;
+                end
             end
+        end else if (m_axis_tready && m_axis_tvalid) begin
+            m_axis_tvalid <= 1'b0;
         end
     end
 endmodule
@@ -771,10 +796,15 @@ module dvp_cam_capture #(
             m_axis_tvalid <= 1'b0;
             m_axis_tlast  <= 1'b0;
         end else if (ext_sync_in) begin
-            rgb565_shift <= {rgb565_shift[7:0], ext_data_in};
-            byte_phase   <= ~byte_phase;
-            if (byte_phase && (m_axis_tready || !m_axis_tvalid)) begin
-                m_axis_tdata  <= {8'hFF, rgb565_shift[15:11], 3'b0, rgb565_shift[10:5], 2'b0, ext_data_in[4:0], 3'b0};
+            if (!byte_phase) begin
+                rgb565_shift <= {rgb565_shift[7:0], ext_data_in};
+                byte_phase   <= 1'b1;
+                if (m_axis_tready && m_axis_tvalid)
+                    m_axis_tvalid <= 1'b0;
+            end else if (m_axis_tready || !m_axis_tvalid) begin
+                rgb565_shift  <= {rgb565_shift[7:0], ext_data_in};
+                byte_phase    <= 1'b0;
+                m_axis_tdata  <= {8'hFF, rgb565_shift[7:3], 3'b0, rgb565_shift[2:0], ext_data_in[7:5], 2'b0, ext_data_in[4:0], 3'b0};
                 m_axis_tvalid <= 1'b1;
                 m_axis_tlast  <= (px_cnt == 10'd639);
                 px_cnt        <= (px_cnt == 10'd639) ? 10'd0 : (px_cnt + 10'd1);
@@ -827,8 +857,12 @@ endmodule
     wire signed [15:0] a1_q15 = $signed(reg_cfg1[15:0]);
     wire signed [15:0] in_i   = $signed(s_axis_tdata[15:0]);
     wire signed [15:0] in_q   = $signed(s_axis_tdata[31:16]);
-    wire signed [31:0] mac_i  = (in_i * b0_q15) + (z1_i * a1_q15);
-    wire signed [31:0] mac_q  = (in_q * b0_q15) + (z1_q * a1_q15);
+    wire signed [32:0] mac_i  = (in_i * b0_q15) + (z1_i * a1_q15);
+    wire signed [32:0] mac_q  = (in_q * b0_q15) + (z1_q * a1_q15);
+    wire signed [15:0] sat_i  = (mac_i[32:15] > 18'sd32767) ? 16'sh7FFF :
+                                (mac_i[32:15] < -18'sd32768) ? 16'sh8000 : mac_i[30:15];
+    wire signed [15:0] sat_q  = (mac_q[32:15] > 18'sd32767) ? 16'sh7FFF :
+                                (mac_q[32:15] < -18'sd32768) ? 16'sh8000 : mac_q[30:15];
 
     always @(posedge aclk) begin
         if (!aresetn) begin
@@ -840,9 +874,9 @@ endmodule
             reg_status    <= 32'd0;
         end else if (m_axis_tready || !m_axis_tvalid) begin
             if (s_axis_tvalid && reg_ctrl[0]) begin
-                z1_i <= mac_i[30:15];
-                z1_q <= mac_q[30:15];
-                m_axis_tdata <= {mac_q[30:15], mac_i[30:15]};
+                z1_i <= sat_i;
+                z1_q <= sat_q;
+                m_axis_tdata <= {sat_q, sat_i};
                 reg_status   <= reg_status + 32'd1;
             end else begin
                 m_axis_tdata <= s_axis_tdata;
@@ -862,41 +896,39 @@ endmodule
         "32'd64",       // Decimation factor
         `    reg [31:0] nco_phase;
     reg [15:0] decim_cnt;
-    reg signed [23:0] cic_i, cic_q;
+    reg signed [31:0] cic_i, cic_q;
     wire signed [15:0] rf_i = $signed(s_axis_tdata[15:0]);
     wire signed [15:0] rf_q = $signed(s_axis_tdata[31:16]);
     wire [1:0] quad = nco_phase[31:30];
+    wire [15:0] decim_limit = (reg_cfg1[15:0] > 16'd0) ? (reg_cfg1[15:0] - 16'd1) : 16'd0;
 
     always @(posedge aclk) begin
         if (!aresetn) begin
             nco_phase     <= 32'd0;
             decim_cnt     <= 16'd0;
-            cic_i         <= 24'sd0;
-            cic_q         <= 24'sd0;
+            cic_i         <= 32'sd0;
+            cic_q         <= 32'sd0;
             m_axis_tdata  <= 32'd0;
             m_axis_tvalid <= 1'b0;
             m_axis_tlast  <= 1'b0;
             reg_status    <= 32'd0;
-        end else if (s_axis_tvalid && reg_ctrl[0]) begin
+        end else if (s_axis_tvalid && s_axis_tready && reg_ctrl[0]) begin
             nco_phase <= nco_phase + reg_cfg0;
-            case (quad)
-                2'd0: begin cic_i <= cic_i + rf_i; cic_q <= cic_q + rf_q; end
-                2'd1: begin cic_i <= cic_i - rf_q; cic_q <= cic_q + rf_i; end
-                2'd2: begin cic_i <= cic_i - rf_i; cic_q <= cic_q - rf_q; end
-                2'd3: begin cic_i <= cic_i + rf_q; cic_q <= cic_q - rf_i; end
-            endcase
-
-            if (decim_cnt >= ((reg_cfg1[15:0] > 16'd0) ? reg_cfg1[15:0] - 16'd1 : 16'd0)) begin
-                decim_cnt <= 16'd0;
-                if (m_axis_tready || !m_axis_tvalid) begin
-                    m_axis_tdata  <= {cic_q[23:8], cic_i[23:8]};
-                    m_axis_tvalid <= 1'b1;
-                    m_axis_tlast  <= s_axis_tlast;
-                    cic_i         <= 24'sd0;
-                    cic_q         <= 24'sd0;
-                    reg_status    <= reg_status + 32'd1;
-                end
+            if (decim_cnt >= decim_limit) begin
+                decim_cnt     <= 16'd0;
+                m_axis_tdata  <= {cic_q[23:8], cic_i[23:8]};
+                m_axis_tvalid <= 1'b1;
+                m_axis_tlast  <= s_axis_tlast;
+                cic_i         <= 32'sd0;
+                cic_q         <= 32'sd0;
+                reg_status    <= reg_status + 32'd1;
             end else begin
+                case (quad)
+                    2'd0: begin cic_i <= cic_i + rf_i; cic_q <= cic_q + rf_q; end
+                    2'd1: begin cic_i <= cic_i - rf_q; cic_q <= cic_q + rf_i; end
+                    2'd2: begin cic_i <= cic_i - rf_i; cic_q <= cic_q - rf_q; end
+                    2'd3: begin cic_i <= cic_i + rf_q; cic_q <= cic_q - rf_i; end
+                endcase
                 decim_cnt <= decim_cnt + 16'd1;
                 if (m_axis_tready && m_axis_tvalid)
                     m_axis_tvalid <= 1'b0;
@@ -962,10 +994,22 @@ endmodule
     reg signed [31:0] freq_err_int;
     wire signed [15:0] in_i = $signed(s_axis_tdata[15:0]);
     wire signed [15:0] in_q = $signed(s_axis_tdata[31:16]);
+    reg  signed [15:0] derot_i, derot_q;
+    always @(*) begin
+        case (phase_acc[31:30])
+            2'd0: begin derot_i =  in_i; derot_q =  in_q; end
+            2'd1: begin derot_i =  in_q; derot_q = -in_i; end
+            2'd2: begin derot_i = -in_i; derot_q = -in_q; end
+            2'd3: begin derot_i = -in_q; derot_q =  in_i; end
+        endcase
+    end
     // Decision-directed Costas phase error: sign(I)*Q - sign(Q)*I
-    wire signed [16:0] sign_i_q = in_i[15] ? -in_q : in_q;
-    wire signed [16:0] sign_q_i = in_q[15] ? -in_i : in_i;
+    wire signed [16:0] derot_i_ext = $signed({derot_i[15], derot_i});
+    wire signed [16:0] derot_q_ext = $signed({derot_q[15], derot_q});
+    wire signed [16:0] sign_i_q = derot_i[15] ? (-derot_q_ext) : derot_q_ext;
+    wire signed [16:0] sign_q_i = derot_q[15] ? (-derot_i_ext) : derot_i_ext;
     wire signed [17:0] phase_err = sign_i_q - sign_q_i;
+    wire signed [31:0] loop_step = $signed({{14{phase_err[17]}}, phase_err}) * $signed({24'd0, reg_cfg0[7:0]});
     wire [15:0] abs_err = phase_err[17] ? (~phase_err[15:0] + 16'd1) : phase_err[15:0];
 
     always @(posedge aclk) begin
@@ -978,11 +1022,11 @@ endmodule
             reg_status    <= 32'd0;
         end else if (m_axis_tready || !m_axis_tvalid) begin
             if (s_axis_tvalid && reg_ctrl[0]) begin
-                freq_err_int <= freq_err_int + (phase_err * $signed({1'b0, reg_cfg0[7:0]}));
+                freq_err_int <= freq_err_int + loop_step;
                 phase_acc    <= phase_acc + (freq_err_int >>> 6);
                 reg_status   <= {15'd0, (abs_err < 16'd512), abs_err};
             end
-            m_axis_tdata  <= {in_q, in_i};
+            m_axis_tdata  <= reg_ctrl[0] ? {derot_q, derot_i} : s_axis_tdata;
             m_axis_tvalid <= s_axis_tvalid;
             m_axis_tlast  <= s_axis_tlast;
         end
@@ -998,8 +1042,8 @@ endmodule
         "32'd0",
         `    wire signed [15:0] sym_i = $signed(s_axis_tdata[15:0]);
     wire signed [15:0] sym_q = $signed(s_axis_tdata[31:16]);
-    wire [15:0] ref_i = sym_i[15] ? 16'shC000 : 16'sh4000;
-    wire [15:0] ref_q = (reg_cfg0[1:0] == 2'd0) ? 16'sd0 : (sym_q[15] ? 16'shC000 : 16'sh4000);
+    wire [15:0] ref_i = sym_i[15] ? 16'hC000 : 16'h4000;
+    wire [15:0] ref_q = (reg_cfg0[1:0] == 2'd0) ? 16'h0000 : (sym_q[15] ? 16'hC000 : 16'h4000);
     wire [1:0]  hard_bits = {sym_q[15], sym_i[15]};
 
     always @(posedge aclk) begin
@@ -1141,6 +1185,8 @@ endmodule
         "32'd720",  // Active frame height
         `    reg [11:0] h_cnt;
     reg [11:0] v_cnt;
+    wire [11:0] h_lim = (reg_cfg0[11:0] > 12'd0) ? (reg_cfg0[11:0] - 12'd1) : 12'd0;
+    wire [11:0] v_lim = (reg_cfg1[11:0] > 12'd0) ? (reg_cfg1[11:0] - 12'd1) : 12'd0;
 
     always @(posedge aclk) begin
         if (!aresetn) begin
@@ -1152,10 +1198,10 @@ endmodule
             reg_status    <= 32'd0;
         end else if (m_axis_tready || !m_axis_tvalid) begin
             if (s_axis_tvalid && reg_ctrl[0]) begin
-                if (h_cnt >= reg_cfg0[11:0] - 12'd1) begin
+                if (h_cnt >= h_lim) begin
                     h_cnt        <= 12'd0;
                     m_axis_tlast <= 1'b1;
-                    if (v_cnt >= reg_cfg1[11:0] - 12'd1) begin
+                    if (v_cnt >= v_lim) begin
                         v_cnt      <= 12'd0;
                         reg_status <= reg_status + 32'd1;
                     end else begin
@@ -1324,7 +1370,7 @@ endmodule
                 reg_status <= reg_status + 32'd1;
         end
     end`,
-        '\n    output reg                    ap_irq,'
+        '\n    (* X_INTERFACE_INFO = "xilinx.com:signal:interrupt:1.0 ap_irq INTERRUPT" *)\n    (* X_INTERFACE_PARAMETER = "XIL_INTERFACENAME ap_irq, SENSITIVITY LEVEL_HIGH" *)\n    output reg                    ap_irq,'
       );
   }
 }

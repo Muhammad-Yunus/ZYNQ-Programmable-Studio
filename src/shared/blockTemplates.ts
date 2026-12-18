@@ -668,7 +668,7 @@ export const BLOCK_LIBRARY: BlockLibraryItem[] = [
     category: 'video',
     headerTone: 'blue',
     iconKey: 'video',
-    defaultConfig: { pinAssignment: 'V20', ioStandard: 'TMDS_33', clockFreqMhz: 74 },
+    defaultConfig: { pinAssignment: 'V20', ioStandard: 'LVCMOS33', clockFreqMhz: 74 },
     defaultPins: [
       { id: 'vid_in', label: 'rgb_in', side: 'left', direction: 'in', signalType: 'axi_stream' },
       { id: 'tmds_out', label: 'hdmi_tmds', side: 'right', direction: 'out', signalType: 'analog_lvds' },
