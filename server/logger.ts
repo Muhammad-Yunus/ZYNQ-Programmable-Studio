@@ -40,6 +40,32 @@ export function getLogFilePath(): string {
   return LOG_FILE;
 }
 
+export function getInstallLogPath(): string {
+  return path.join(LOG_DIR, 'install.log');
+}
+
+export function getRecentInstallLogs(limit = 120): string[] {
+  try {
+    const file = getInstallLogPath();
+    if (!fs.existsSync(file)) return [];
+    const raw = fs.readFileSync(file, 'utf8');
+    const lines = raw.split(/\r?\n/).filter(Boolean);
+    return lines.slice(-Math.max(1, Math.min(500, limit)));
+  } catch {
+    return [];
+  }
+}
+
+export function getInstallVerifyReport(): Record<string, unknown> | null {
+  try {
+    const reportPath = path.join(LOG_DIR, 'install-verify.json');
+    if (!fs.existsSync(reportPath)) return null;
+    return JSON.parse(fs.readFileSync(reportPath, 'utf8')) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
 export function serverLog(
   level: LogLevel,
   scope: string,

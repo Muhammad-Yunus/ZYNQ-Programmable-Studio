@@ -10,12 +10,18 @@ import {
   expressErrorHandler,
   expressRequestLogger,
   getArtifactsBaseDir,
+  getInstallVerifyReport,
   serverLog,
 } from './server/logger';
-import { getLocalToolchainStatus } from './server/toolchain/realToolchainRunner';
+import {
+  cleanupStaleRunningBuilds,
+  getLocalToolchainStatus,
+} from './server/toolchain/realToolchainRunner';
+import fs from 'fs';
 
 async function startServer() {
   await seedDatabaseIfEmpty();
+  cleanupStaleRunningBuilds();
 
   const app = express();
   const PORT = Number(process.env.PORT) || 3000;
@@ -41,23 +47,35 @@ async function startServer() {
   }
 
   const artifactsDir = getArtifactsBaseDir();
+  let artifactsWritable = true;
+  try {
+    fs.mkdirSync(artifactsDir, { recursive: true });
+    fs.accessSync(artifactsDir, fs.constants.W_OK);
+  } catch {
+    artifactsWritable = false;
+  }
+
   const tc = getLocalToolchainStatus();
+  const installReport = getInstallVerifyReport();
   serverLog('INFO', 'STARTUP', `ZYNQ Programmable Studio listening on http://0.0.0.0:${PORT}`, {
     platform: `${process.platform}-${process.arch}`,
     node: process.version,
     mode: process.env.NODE_ENV || 'development',
     artifactsDir,
+    artifactsWritable,
+    installVerified: Boolean(installReport),
     vivado: tc.tools.vivado.path || 'missing',
     xsct: tc.tools.xsct.path || 'missing',
     hwServer: tc.tools.hwServer.path || 'missing',
+    bootgen: tc.tools.bootgen.path || 'missing',
+    armGcc: tc.tools.armGcc.path || 'missing',
   });
 
-  if (process.platform === 'win32' && artifactsDir.length > 90) {
-    serverLog(
-      'WARN',
-      'WIN_PATH',
-      `Artifacts path is ${artifactsDir.length} chars on Windows. Deep Vivado/Vitis paths may approach 260-char MAX_PATH; set ARTIFACTS_DIR=C:\\zynq_ws in .env if needed.`
-    );
+  if (!artifactsWritable) {
+    serverLog('ERROR', 'WORKSPACE', `Artifacts directory is not writable: ${artifactsDir}`);
+  }
+  for (const warn of tc.warnings || []) {
+    serverLog('WARN', 'TOOLCHAIN', warn);
   }
 
   const server = app.listen(PORT, '0.0.0.0');

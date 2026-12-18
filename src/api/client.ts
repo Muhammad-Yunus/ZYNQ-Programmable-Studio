@@ -118,6 +118,11 @@ export const api = {
 
   getToolchainStatus: () => jsonFetch<ToolchainStatusResponse>('/api/toolchain/status'),
 
+  verifyToolchain: () =>
+    jsonFetch<import('../shared/types').ToolchainVerifyResponse>('/api/toolchain/verify', {
+      method: 'POST',
+    }),
+
   scanJtagProbes: (jtagServer = 'tcp:127.0.0.1:3121') =>
     jsonFetch<import('../shared/types').JtagProbeScanResponse>('/api/toolchain/jtag-scan', {
       method: 'POST',

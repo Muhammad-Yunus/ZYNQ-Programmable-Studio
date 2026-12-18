@@ -12,6 +12,7 @@ import type {
   JtagProbeScanResponse,
   ProjectRecord,
   ToolchainStatusResponse,
+  ToolchainVerifyResponse,
 } from '../shared/types';
 
 interface TargetSettingsPanelProps {
@@ -42,6 +43,8 @@ export default function TargetSettingsPanel({
   const [saved, setSaved] = useState(false);
   const [tcStatus, setTcStatus] = useState<ToolchainStatusResponse | null>(null);
   const [probing, setProbing] = useState(false);
+  const [verifyResult, setVerifyResult] = useState<ToolchainVerifyResponse | null>(null);
+  const [verifyingCli, setVerifyingCli] = useState(false);
   const [jtagScan, setJtagScan] = useState<JtagProbeScanResponse | null>(null);
   const [scanningJtag, setScanningJtag] = useState(false);
 
@@ -71,6 +74,32 @@ export default function TargetSettingsPanel({
       setTcStatus(null);
     } finally {
       setProbing(false);
+    }
+  };
+
+  const handleVerifyCli = async () => {
+    setVerifyingCli(true);
+    try {
+      const res = await api.verifyToolchain();
+      setVerifyResult(res);
+      setTcStatus(res.status);
+    } catch (err) {
+      setVerifyResult({
+        ok: false,
+        platform: tcStatus?.platform || 'unknown',
+        verifiedAt: new Date().toISOString(),
+        checks: [
+          {
+            id: 'err',
+            label: 'Verification Request',
+            status: 'fail',
+            detail: (err as Error).message,
+          },
+        ],
+        status: tcStatus as ToolchainStatusResponse,
+      });
+    } finally {
+      setVerifyingCli(false);
     }
   };
 
@@ -220,19 +249,29 @@ export default function TargetSettingsPanel({
 
       {/* Host PC Local Toolchain Detection */}
       <div className="pt-2 border-t border-slate-200 space-y-2">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2">
           <div className="text-[12px] font-semibold text-slate-900">
             Host PC Toolchain Detection ({tcStatus?.platform || '...'})
           </div>
-          <Button
-            size="small"
-            appearance="subtle"
-            icon={<ArrowClockwise16Regular />}
-            disabled={probing}
-            onClick={() => void probeTools()}
-          >
-            Rescan
-          </Button>
+          <div className="flex items-center gap-1">
+            <Button
+              size="small"
+              appearance="subtle"
+              disabled={verifyingCli}
+              onClick={() => void handleVerifyCli()}
+            >
+              {verifyingCli ? 'Verifying...' : 'Verify Live CLI'}
+            </Button>
+            <Button
+              size="small"
+              appearance="subtle"
+              icon={<ArrowClockwise16Regular />}
+              disabled={probing}
+              onClick={() => void probeTools()}
+            >
+              Rescan
+            </Button>
+          </div>
         </div>
 
         <div className="grid grid-cols-2 gap-1.5 text-[11px]">
@@ -241,7 +280,11 @@ export default function TargetSettingsPanel({
                 <div
                   key={tool.name}
                   className="px-2 py-1.5 rounded border border-slate-200 bg-[#F8F9FB] flex items-center justify-between gap-2"
-                  title={tool.path || 'Not detected in PATH or standard Xilinx directory'}
+                  title={
+                    tool.warning ||
+                    tool.path ||
+                    'Not detected in PATH or standard Xilinx directory'
+                  }
                 >
                   <span className="font-mono font-medium text-slate-800">{tool.name}</span>
                   <span
@@ -257,12 +300,40 @@ export default function TargetSettingsPanel({
               ))
             : null}
         </div>
+
+        {tcStatus?.warnings && tcStatus.warnings.length > 0 && (
+          <div className="p-2 rounded border border-amber-200 bg-amber-50/70 text-[10.5px] text-amber-900 space-y-1">
+            {tcStatus.warnings.map((w, i) => (
+              <div key={i}>• {w}</div>
+            ))}
+          </div>
+        )}
+
+        {verifyResult && (
+          <div
+            className={`p-2 rounded border text-[10.5px] font-mono space-y-1 ${
+              verifyResult.ok
+                ? 'bg-emerald-50/60 border-emerald-200 text-emerald-900'
+                : 'bg-red-50/70 border-red-200 text-red-900'
+            }`}
+          >
+            <div className="font-semibold">
+              Live CLI Verification ({verifyResult.ok ? 'PASSED' : 'ISSUES FOUND'})
+            </div>
+            {verifyResult.checks.map((c) => (
+              <div key={c.id} className="leading-snug">
+                [{c.status.toUpperCase()}] {c.label}: {c.detail}
+              </div>
+            ))}
+          </div>
+        )}
+
         <div className="text-[10.5px] text-slate-500 leading-snug">
           Real CLI mode invokes local <span className="font-mono">vivado</span>,{' '}
           <span className="font-mono">xsct</span>, and <span className="font-mono">hw_server</span>{' '}
           for JTAG Debug Probe programming using generated <span className="font-mono">program_pl_jtag.tcl</span>{' '}
           and <span className="font-mono">flash_jtag.tcl</span> in{' '}
-          <span className="font-mono">data/artifacts/{project.id}</span>.
+          <span className="font-mono">{tcStatus?.artifactsDir || `data/artifacts/${project.id}`}</span>.
         </div>
       </div>
 

@@ -11,6 +11,7 @@ export const CUSTOM_RTL_MODULE_MAP: Record<string, string> = {
   sdr_duc: 'sdr_duc_core',
   costas_pll: 'costas_pll',
   qam_demod: 'qam_slicer',
+  viterbi_fec: 'viterbi_fec_k7',
   agc_rssi: 'rssi_agc',
   tdm_audio: 'tdm_audio_8ch',
   audio_mixer: 'audio_mixer_dsp',
@@ -41,6 +42,7 @@ export const AXI_LITE_CUSTOM_RTL_TYPES = new Set<string>([
   'sdr_duc',
   'costas_pll',
   'qam_demod',
+  'viterbi_fec',
   'agc_rssi',
   'tdm_audio',
   'audio_mixer',
@@ -1012,6 +1014,50 @@ endmodule
             m_axis_tlast  <= s_axis_tlast;
             if (s_axis_tvalid)
                 reg_status <= {reg_status[29:0], hard_bits};
+        end
+    end`
+      );
+
+    case 'viterbi_fec_k7':
+      return renderStandardAxisFilterRtl(
+        moduleName,
+        'K=7 Rate 1/2 Convolutional Viterbi FEC Decoder (171/133 octal)',
+        "32'd1",
+        "32'd7", // Constraint length K=7 (trace depth / mode)
+        "32'd0",
+        `    reg [6:0]  trellis_state;
+    reg [15:0] err_metric_cnt;
+    reg [15:0] decoded_sym_cnt;
+    wire [1:0] rx_dibit = {s_axis_tdata[31], s_axis_tdata[15]};
+    // Generator polynomials G0=171o (7'b1111001), G1=133o (7'b1011011)
+    wire p0_h0 = ^( {trellis_state[5:0], 1'b0} & 7'b1111001 );
+    wire p1_h0 = ^( {trellis_state[5:0], 1'b0} & 7'b1011011 );
+    wire p0_h1 = ^( {trellis_state[5:0], 1'b1} & 7'b1111001 );
+    wire p1_h1 = ^( {trellis_state[5:0], 1'b1} & 7'b1011011 );
+    wire [1:0] bm0 = (p0_h0 ^ rx_dibit[0]) + (p1_h0 ^ rx_dibit[1]);
+    wire [1:0] bm1 = (p0_h1 ^ rx_dibit[0]) + (p1_h1 ^ rx_dibit[1]);
+    wire       dec_bit = (bm1 < bm0);
+    wire [1:0] best_bm = dec_bit ? bm1 : bm0;
+
+    always @(posedge aclk) begin
+        if (!aresetn) begin
+            trellis_state   <= 7'd0;
+            err_metric_cnt  <= 16'd0;
+            decoded_sym_cnt <= 16'd0;
+            m_axis_tdata    <= 32'd0;
+            m_axis_tvalid   <= 1'b0;
+            m_axis_tlast    <= 1'b0;
+            reg_status      <= 32'd0;
+        end else if (m_axis_tready || !m_axis_tvalid) begin
+            if (s_axis_tvalid && reg_ctrl[0]) begin
+                trellis_state   <= {trellis_state[5:0], dec_bit};
+                decoded_sym_cnt <= decoded_sym_cnt + 16'd1;
+                err_metric_cnt  <= err_metric_cnt + {14'd0, best_bm};
+                reg_status      <= {err_metric_cnt, decoded_sym_cnt};
+            end
+            m_axis_tdata  <= reg_ctrl[0] ? {24'd0, trellis_state[6:0], dec_bit} : s_axis_tdata;
+            m_axis_tvalid <= s_axis_tvalid;
+            m_axis_tlast  <= s_axis_tlast;
         end
     end`
       );

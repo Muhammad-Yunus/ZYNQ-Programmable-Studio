@@ -171,7 +171,7 @@ flowchart LR
 
 ### 1. One-Command Full Install & Vivado/Vitis Auto-Discovery
 
-The installer installs all npm packages, verifies `tsx`, `vite`, native `better-sqlite3`, and ESM SQLite bootstrap (`data/zynqflow.db`), scans your machine for existing Xilinx tools (**discovery only** — never downloads or installs Xilinx tools), saves discovered paths into `.env`, logs setup diagnostics to `data/logs/install.log`, and verifies `npm run lint` + `npm run build`.
+The installer installs all npm packages, verifies `tsx`, `vite`, all runtime dependencies, native `better-sqlite3`, ESM SQLite/seed/codegen bootstrap (`data/zynqflow.db`), scans your machine for existing Xilinx tools (**discovery only** — never downloads or installs Xilinx tools), runs live CLI execution probes (`vivado -version`, `xsct` script probe), checks workspace/version compatibility, saves clean paths into `.env`, writes `data/logs/install.log` + `data/logs/install-verify.json`, and verifies `npm run lint` + `npm run build`.
 
 - **Windows (`scripts/install.ps1`)** inspects `PATH`, active `XILINX_*` env vars, **Windows Registry Uninstall keys**, **Start Menu shortcuts**, and all active local drives (`C:`–`Z:`) across Classic, Unified AMD, `Vivado_Lab`, `SDK`, and `arm-none-eabi-gcc.exe`, and checks `LongPathsEnabled` / Windows `MAX_PATH`.
 - **Linux / macOS / WSL2 (`scripts/install.sh`)** inspects `PATH`, active `XILINX_*` env vars, `/tools`, `/opt`, `/usr/local`, `/data`, and `$HOME` across Classic/Unified layouts, `Vivado_Lab`, `SDK`, and `arm-none-eabi-gcc`.
@@ -216,7 +216,7 @@ Open **`http://localhost:3000`** in Chrome or Edge.
 ### A. Programming & Debugging EBAZ4205 Hardware via Xilinx JTAG & Serial Client
 
 1. **Verify Host Toolchain & Probe Connection**
-   Open any project -> open **Target & Flash Settings** -> check **Host PC Toolchain Detection** (`vivado`, `xsct`, `hw_server`, `bootgen`, `arm-none-eabi-gcc`). Set **Xilinx JTAG hw_server URL** (default `tcp:127.0.0.1:3121` or `auto`) and click **Scan JTAG Probes** to confirm your Digilent/Xilinx JTAG chain (`arm_dap_0`, `xc7z010_1`).
+   Open any project -> open **Target & Flash Settings** -> check **Host PC Toolchain Detection** (`vivado`, `xsct`, `hw_server`, `bootgen`, `arm-none-eabi-gcc`) and click **Verify Live CLI** (`POST /api/toolchain/verify`) to test live Vivado/XSCT/ARM-GCC execution and workspace path hygiene. Set **Xilinx JTAG hw_server URL** (default `tcp:127.0.0.1:3121` or `auto`) and click **Scan JTAG Probes** to confirm your Digilent/Xilinx JTAG chain (`arm_dap_0`, `xc7z010_1`).
 2. **Enable Real Local CLI**
    Toggle **Vivado / Vitis Execution Mode** to **Real Local CLI** and click **Save Target Settings**.
 3. **Synthesize PL Bitstream (`Vivado`) or Upload Prebuilt `.bit`/`.hwh`**

@@ -118,13 +118,17 @@ export async function seedDatabaseIfEmpty() {
         const lib = getBlockLibraryItem(n.type);
         const domain = getNodeDomain(n);
         const vlnv =
-          (n.type === 'vga_sync' || n.type === 'csc_rgb_yuv') && lib?.vlnv
+          (n.type === 'vga_sync' || n.type === 'csc_rgb_yuv' || n.type === 'viterbi_fec') && lib?.vlnv
             ? lib.vlnv
             : n.vlnv || lib?.vlnv;
         const nextConfig = { ...(n.config || {}) };
         let nodeChanged = n.domain !== domain || n.vlnv !== vlnv;
 
-        if ((n.type === 'vga_sync' || n.type === 'csc_rgb_yuv') && !nextConfig.baseAddress && lib?.defaultConfig?.baseAddress) {
+        if (
+          (n.type === 'vga_sync' || n.type === 'csc_rgb_yuv' || n.type === 'viterbi_fec') &&
+          !nextConfig.baseAddress &&
+          lib?.defaultConfig?.baseAddress
+        ) {
           nextConfig.baseAddress = lib.defaultConfig.baseAddress;
           nodeChanged = true;
         }

@@ -142,9 +142,25 @@ function resolveBdEdgePins(
   const inst = sanitizeId(node.instanceName || node.label);
 
   if (isCustomRtlBlock(node.type)) {
+    if (node.type === 'emio_gmii') return null;
     if (node.type === 'axi_pwm') {
       if (handleId === 'duty_in') return { kind: 'intf', path: `${inst}/S_AXI` };
       if (handleId === 'pwm_out') return { kind: 'net', path: `${inst}/pwm_out` };
+      return null;
+    }
+    if (node.type === 'dac_tx_lvds' && (role === 'source' || handleId === 'dac_out')) return null;
+    if (node.type === 'hdmi_tx' && (role === 'source' || handleId === 'tmds_out')) return null;
+    if (
+      (node.type === 'adc_capture' ||
+        node.type === 'adc_dual_ddr' ||
+        node.type === 'pdm_mic' ||
+        node.type === 'tdm_audio' ||
+        node.type === 'dvp_cam') &&
+      role === 'target' &&
+      handleId !== 'clk' &&
+      handleId !== 'pclk'
+    ) {
+      return null;
     }
     if (node.type === 'hw_accel' && handleId === 'ap_irq') {
       return { kind: 'net', path: `${inst}/ap_irq` };
@@ -194,7 +210,6 @@ function resolveBdEdgePins(
         ? { kind: 'intf', path: `${inst}/M_AXIS_DATA` }
         : { kind: 'intf', path: `${inst}/S_AXIS_DATA` };
     case 'cic_decimator':
-    case 'viterbi_fec':
       return role === 'source'
         ? { kind: 'intf', path: `${inst}/M_AXIS_DATA` }
         : { kind: 'intf', path: `${inst}/S_AXIS_DATA` };
@@ -204,14 +219,14 @@ function resolveBdEdgePins(
         : { kind: 'intf', path: `${inst}/S_AXIS_CARTESIAN` };
     case 'signal_source':
       if (handleId === 'clk') return { kind: 'net', path: `${inst}/aclk` };
-      return { kind: 'intf', path: `${inst}/M_AXIS_DATA` };
+      return role === 'source' ? { kind: 'intf', path: `${inst}/M_AXIS_DATA` } : null;
     case 'complex_mult':
       if (handleId === 's_axis_a') return { kind: 'intf', path: `${inst}/S_AXIS_A` };
       if (handleId === 's_axis_b') return { kind: 'intf', path: `${inst}/S_AXIS_B` };
       return { kind: 'intf', path: `${inst}/M_AXIS_DOUT` };
     case 'i2s_rx':
       if (handleId === 'clk') return { kind: 'net', path: `${inst}/aud_mclk` };
-      return { kind: 'intf', path: `${inst}/M_AXIS_AUD` };
+      return role === 'source' ? { kind: 'intf', path: `${inst}/M_AXIS_AUD` } : null;
     case 'i2s_tx':
       if (handleId === 's_axis') return { kind: 'intf', path: `${inst}/S_AXIS_AUD` };
       return null;
@@ -222,17 +237,20 @@ function resolveBdEdgePins(
         : { kind: 'net', path: `${inst}/probe0` };
     case 'xadc_wiz':
       if (handleId === 'alarm') return { kind: 'net', path: `${inst}/ip2intc_irpt` };
-      return { kind: 'intf', path: `${inst}/M_AXIS` };
+      return role === 'source' ? { kind: 'intf', path: `${inst}/M_AXIS` } : null;
     case 'axi_iic':
       if (handleId === 'iic_irq') return { kind: 'net', path: `${inst}/iic2intc_irpt` };
       if (handleId === 'clk') return { kind: 'net', path: `${inst}/s_axi_aclk` };
-      return { kind: 'intf', path: `${inst}/IIC` };
+      return null; // IIC connects exclusively to external pins; MMIO control goes via GP0 S_AXI
     case 'axi_qspi':
       if (handleId === 'clk') return { kind: 'net', path: `${inst}/ext_spi_clk` };
-      return { kind: 'intf', path: `${inst}/SPI_0` };
+      return null; // SPI_0 connects exclusively to external pins; MMIO control goes via GP0 S_AXI
     case 'axi_uartlite':
       if (handleId === 'clk') return { kind: 'net', path: `${inst}/s_axi_aclk` };
-      return { kind: 'intf', path: `${inst}/UART` };
+      return null; // UART connects exclusively to external pins; MMIO control goes via GP0 S_AXI
+    case 'gpio_pin':
+      if (handleId === 's_axi') return { kind: 'net', path: `${inst}/s_axi_aclk` };
+      return null; // GPIO connects exclusively to external pins
     default:
       return null;
   }
@@ -680,6 +698,8 @@ function buildExternalPortAndXdcPlan(
           `set_property PACKAGE_PIN W15 [get_ports {MDIO_ETHERNET_0_0_mdc}]`,
           `set_property PACKAGE_PIN Y14 [get_ports {MDIO_ETHERNET_0_0_mdio_io}]`,
           `set_property IOSTANDARD LVCMOS33 [get_ports {phy_* MDIO_ETHERNET_0_0_*}]`,
+          `create_clock -period 40.000 -name phy_rx_clk [get_ports {phy_rx_clk}]`,
+          `create_clock -period 40.000 -name phy_tx_clk [get_ports {phy_tx_clk}]`,
           ``
         );
         break;
@@ -723,7 +743,8 @@ function renderPlCellTcl(
   pins: PinMapping[],
   ilaUseAxi: boolean,
   wizInMhz: number,
-  wizFromPin: boolean
+  wizFromPin: boolean,
+  vdmaMode: { mm2s: boolean; s2mm: boolean } = { mm2s: true, s2mm: true }
 ): string {
   const inst = sanitizeId(node.instanceName || node.label);
   const vlnv = node.vlnv || getBlockLibraryItem(node.type)?.vlnv || 'xilinx.com:ip:axi_gpio:2.0';
@@ -772,12 +793,14 @@ set_property -dict [list \\
 
     case 'axi_vdma': {
       const burst = clampPow2(cfg.burstLength, 2, 256, 32);
+      const incMm2s = vdmaMode.mm2s ? 1 : 0;
+      const incS2mm = vdmaMode.s2mm ? 1 : 0;
       return `# [PL] AXI Video DMA (${node.label} @ ${cfg.baseAddress || '0x43000000'})
 create_bd_cell -type ip -vlnv ${vlnv} ${inst}
 set_property -dict [list \\
   CONFIG.c_num_fstores {3} \\
-  CONFIG.c_include_mm2s {1} \\
-  CONFIG.c_include_s2mm {1} \\
+  CONFIG.c_include_mm2s {${incMm2s}} \\
+  CONFIG.c_include_s2mm {${incS2mm}} \\
   CONFIG.c_mm2s_max_burst_length {${burst}} \\
   CONFIG.c_s2mm_max_burst_length {${burst}} \\
   CONFIG.c_m_axis_mm2s_tdata_width {32} \\
@@ -801,6 +824,7 @@ set_property -dict [list \\
 create_bd_cell -type ip -vlnv ${vlnv} ${inst}
 set_property -dict [list \\
   CONFIG.CoefficientSource {Vector} \\
+  CONFIG.CoefficientVector {6,0,-4,-3,5,6,-6,-13,7,44,64,44,7,-13,-6,6,5,-3,-4,0,6} \\
   CONFIG.Number_Paths {2} \\
   CONFIG.Sample_Frequency {1} \\
   CONFIG.Clock_Frequency {${cellClkMhz}} \\
@@ -831,9 +855,9 @@ set_property -dict [list \\
   CONFIG.Filter_Type {Decimation} \\
   CONFIG.Number_Of_Stages {5} \\
   CONFIG.Fixed_Or_Initial_Rate {64} \\
-  CONFIG.Number_Of_Channels {2} \\
-  CONFIG.Input_Data_Width {16} \\
-  CONFIG.Output_Data_Width {16} \\
+  CONFIG.Number_Of_Channels {1} \\
+  CONFIG.Input_Data_Width {32} \\
+  CONFIG.Output_Data_Width {32} \\
 ] [get_bd_cells ${inst}]
 catch { set_property CONFIG.Has_ARESETN {true} [get_bd_cells ${inst}] }`;
 
@@ -846,7 +870,8 @@ set_property -dict [list \\
   CONFIG.Input_Width {16} \\
   CONFIG.Output_Width {16} \\
   CONFIG.aresetn {true} \\
-] [get_bd_cells ${inst}]`;
+] [get_bd_cells ${inst}]
+catch { set_property CONFIG.cartesian_has_tlast {true} [get_bd_cells ${inst}] }`;
 
     case 'signal_source':
       return `# [PL] DDS Compiler NCO (${node.label})
@@ -1067,6 +1092,17 @@ export function generateVivadoTcl(
   const wizNodes = plNodes.filter((n) => n.type === 'clock_wiz');
   const firstWizInFromPin = Boolean(wizNodes.length > 0 && !clkGenNode && pins.some((p) => p.ebazPin.toUpperCase() === 'N18'));
 
+  // Precompute active MM2S / S2MM VDMA directions from PL stream edges
+  const vdmaModeById = new Map<string, { mm2s: boolean; s2mm: boolean }>();
+  for (const vn of plNodes.filter((n) => n.type === 'axi_vdma')) {
+    const hasMm2s = edges.some((e) => e.source === vn.id && nodeMap.get(e.target) && getNodeDomain(nodeMap.get(e.target)!) === 'pl' && e.signalType !== 'irq' && e.signalType !== 'clock');
+    const hasS2mm = edges.some((e) => e.target === vn.id && nodeMap.get(e.source) && getNodeDomain(nodeMap.get(e.source)!) === 'pl' && e.signalType !== 'irq' && e.signalType !== 'clock');
+    vdmaModeById.set(vn.id, {
+      mm2s: hasMm2s || !hasS2mm,
+      s2mm: hasS2mm,
+    });
+  }
+
   const instantiatedPlNodes = plNodes.filter((n) => n.type !== 'axi_interconnect');
   const rtlAddCommands =
     rtlFiles.length > 0
@@ -1085,7 +1121,8 @@ export function generateVivadoTcl(
         pins,
         ilaNodesWithAxiStream.has(n.id),
         wizInMhz,
-        wizFromPin
+        wizFromPin,
+        vdmaModeById.get(n.id)
       );
     })
     .join('\n\n');
@@ -1147,7 +1184,7 @@ export function generateVivadoTcl(
     if (!sPin || !tPin) continue;
 
     if (sPin.kind === 'intf' && tPin.kind === 'intf') {
-      // Only connect AXI-Stream <-> AXI-Stream (avoid AXI-MM <-> AXI-Stream mismatch)
+      // Strictly connect genuine AXI4-Stream interfaces (never AXI-MM or physical external ports)
       if (tPin.path.endsWith('/S_AXI') || sPin.path.endsWith('/M_AXI_S2MM') || sPin.path.endsWith('/M_AXI_MM2S')) {
         continue;
       }
@@ -1167,17 +1204,22 @@ export function generateVivadoTcl(
     }
   }
 
-  // Always wire axi_dma / axi_vdma AXI-MM masters to HP0 when present
+  // Always wire active axi_dma / axi_vdma AXI-MM masters to HP0
   for (const plNode of instantiatedPlNodes) {
     const inst = sanitizeId(plNode.instanceName || plNode.label);
     if (plNode.type === 'dma_controller') {
       const p = `${inst}/M_AXI_S2MM`;
       if (!hp0Masters.includes(p)) hp0Masters.push(p);
     } else if (plNode.type === 'axi_vdma') {
-      const mm2s = `${inst}/M_AXI_MM2S`;
-      const s2mm = `${inst}/M_AXI_S2MM`;
-      if (!hp0Masters.includes(mm2s)) hp0Masters.push(mm2s);
-      if (!hp0Masters.includes(s2mm)) hp0Masters.push(s2mm);
+      const mode = vdmaModeById.get(plNode.id) || { mm2s: true, s2mm: false };
+      if (mode.mm2s) {
+        const mm2s = `${inst}/M_AXI_MM2S`;
+        if (!hp0Masters.includes(mm2s)) hp0Masters.push(mm2s);
+      }
+      if (mode.s2mm) {
+        const s2mm = `${inst}/M_AXI_S2MM`;
+        if (!hp0Masters.includes(s2mm)) hp0Masters.push(s2mm);
+      }
     }
   }
 
@@ -1356,7 +1398,10 @@ export function generateVivadoTcl(
     }
   }
 
-  // Tie off required Complex Multiplier S_AXIS_B or Native ILA probe0 if left unconnected
+  // Tie off required Complex Multiplier S_AXIS_B, Native ILA probe0, or any unconnected S_AXIS* inputs
+  const drivenStreamTargets = new Set<string>(byTargetPin.keys());
+  const floatingAxisTargets: Array<{ pinBase: string }> = [];
+
   for (const plNode of instantiatedPlNodes) {
     const inst = sanitizeId(plNode.instanceName || plNode.label);
     if (plNode.type === 'complex_mult' && !drivenCmpyPortB.has(plNode.id)) {
@@ -1372,6 +1417,44 @@ export function generateVivadoTcl(
       );
     } else if (plNode.type === 'ila_probe' && !ilaNodesWithAxiStream.has(plNode.id)) {
       dynamicWireLines.push(`safe_connect_net processing_system7_0/FCLK_RESET0_N ${inst}/probe0`);
+    }
+
+    // Check required AXI4-Stream slave pins left unconnected so validate_bd_design never hits [BD 41-759]
+    const targetHandle =
+      plNode.type === 'complex_mult'
+        ? 's_axis_a'
+        : plNode.type === 'dma_controller'
+        ? 's_axis_s2mm'
+        : plNode.type === 'axi_vdma'
+        ? vdmaModeById.get(plNode.id)?.s2mm
+          ? 's_axis_s2mm'
+          : ''
+        : 's_axis';
+    const reqTargetPin = targetHandle
+      ? resolveBdEdgePins(plNode, targetHandle, 'target', ilaNodesWithAxiStream.has(plNode.id))
+      : null;
+    if (reqTargetPin?.kind === 'intf' && !drivenStreamTargets.has(reqTargetPin.path)) {
+      const [cInst, intfName] = reqTargetPin.path.split('/');
+      if (intfName && intfName !== 'S_AXI') {
+        const sigPrefix = intfName.toLowerCase();
+        floatingAxisTargets.push({ pinBase: `${cInst}/${sigPrefix}` });
+      }
+    }
+  }
+
+  if (floatingAxisTargets.length > 0) {
+    dynamicWireLines.push(
+      `create_bd_cell -type ip -vlnv xilinx.com:ip:xlconstant:1.1 const_axis_zero_1b`,
+      `set_property -dict [list CONFIG.CONST_WIDTH {1} CONFIG.CONST_VAL {0}] [get_bd_cells const_axis_zero_1b]`,
+      `create_bd_cell -type ip -vlnv xilinx.com:ip:xlconstant:1.1 const_axis_zero_32b`,
+      `set_property -dict [list CONFIG.CONST_WIDTH {32} CONFIG.CONST_VAL {0}] [get_bd_cells const_axis_zero_32b]`
+    );
+    for (const ft of floatingAxisTargets) {
+      dynamicWireLines.push(
+        `safe_connect_net const_axis_zero_1b/dout ${ft.pinBase}_tvalid`,
+        `safe_connect_net const_axis_zero_32b/dout ${ft.pinBase}_tdata`,
+        `safe_connect_net const_axis_zero_1b/dout ${ft.pinBase}_tlast`
+      );
     }
   }
 
@@ -1601,8 +1684,19 @@ ${addressAssignments || '# All PL IP cores are AXI-Stream / non-MMIO'}
 
 # 8. Constraints, HDL Wrapper, Bitstream & XSA Export
 add_files -fileset constrs_1 -norecurse ./ebaz4205.xdc
-make_wrapper -files [get_files ./vivado_proj/$proj_name.srcs/sources_1/bd/design_1/design_1.bd] -top
-add_files -norecurse ./vivado_proj/$proj_name.gen/sources_1/bd/design_1/hdl/design_1_wrapper.v
+${
+  plNodes.some((n) => n.type === 'emio_gmii')
+    ? `# Allow EBAZ4205 PHY TX clock on SRCC_N pin U15 to route without Place 30-574 error during impl
+set emio_impl_xdc [open "./emio_eth_impl.xdc" w]
+puts $emio_impl_xdc "set_property CLOCK_DEDICATED_ROUTE FALSE [get_nets -hierarchical -filter {NAME =~ *phy_tx_clk_IBUF*}]"
+close $emio_impl_xdc
+add_files -fileset constrs_1 -norecurse ./emio_eth_impl.xdc
+set_property USED_IN {implementation} [get_files ./emio_eth_impl.xdc]`
+    : ''
+}
+set wrapper_files [make_wrapper -files [get_files -quiet "*design_1.bd"] -top]
+add_files -norecurse $wrapper_files
+set_property top design_1_wrapper [current_fileset]
 update_compile_order -fileset sources_1
 
 validate_bd_design
@@ -1673,6 +1767,7 @@ export function generateFreeRtosC(
     plPollLines,
     psInitLines,
     psStepLines,
+    irqAckLines,
     driverDecls,
     driverIncludes,
   } = generateDriverAndBundleCollection(project, nodes, pins);
@@ -1780,6 +1875,7 @@ void vPL_IRQ_F2P_Handler(void *CallbackRef) {
     BaseType_t xHigherPriorityTaskWoken = pdFALSE;
     (void)CallbackRef;
     ulIrqCount++;
+${irqAckLines.length > 0 ? irqAckLines.join('\n') : '    /* No explicit PL level-IRQ ack registers registered */'}
     if (xMainWorkerHandle != NULL) {
         vTaskNotifyGiveFromISR(xMainWorkerHandle, &xHigherPriorityTaskWoken);
     }

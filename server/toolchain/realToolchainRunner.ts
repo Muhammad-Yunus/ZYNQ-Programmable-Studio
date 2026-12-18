@@ -13,6 +13,8 @@ import type {
   SchematicNode,
   ToolchainBinaryInfo,
   ToolchainStatusResponse,
+  ToolchainVerifyCheck,
+  ToolchainVerifyResponse,
 } from '../../src/shared/types';
 import { buildBus } from './buildBus';
 import { generateAllCode } from './codeGenerator';
@@ -229,11 +231,14 @@ function probeBinary(
   label: string,
   envKey: string,
   cmdNames: string[],
-  xilinxProducts: string[] = []
+  xilinxProducts: string[] = [],
+  options?: { rejectPathRegex?: RegExp; rejectMessage?: string }
 ): ToolchainBinaryInfo {
   const isWin = process.platform === 'win32';
   const envOverride = process.env[envKey]?.trim();
   let resolved: string | null = null;
+  let source: ToolchainBinaryInfo['source'] = 'missing';
+  let warning: string | null = null;
 
   if (envOverride) {
     if (isWin && !/\.(bat|cmd|exe)$/i.test(envOverride)) {
@@ -243,12 +248,35 @@ function probeBinary(
     } else if (fs.existsSync(envOverride)) {
       resolved = envOverride;
     }
+    if (resolved) {
+      source = 'env';
+      if (options?.rejectPathRegex?.test(resolved)) {
+        warning = options.rejectMessage || `${envKey} points to an incompatible path: ${resolved}`;
+      }
+    } else {
+      warning = `Configured ${envKey} does not exist on disk (${envOverride}); falling back to auto-discovery.`;
+    }
   }
 
   if (!resolved) {
-    resolved = findInPath(cmdNames);
-    if (!resolved && xilinxProducts.length > 0) {
-      resolved = findInXilinxRoots(xilinxProducts, cmdNames[0]);
+    const pathHit = findInPath(cmdNames);
+    if (pathHit && (!options?.rejectPathRegex || !options.rejectPathRegex.test(pathHit))) {
+      resolved = pathHit;
+      source = 'path';
+    } else {
+      if (pathHit && options?.rejectPathRegex?.test(pathHit)) {
+        warning =
+          options.rejectMessage ||
+          `PATH resolved ${label} at ${pathHit}, which cannot provide full SDK functionality; scanning Xilinx roots instead.`;
+      }
+      if (xilinxProducts.length > 0) {
+        const rootHit = findInXilinxRoots(xilinxProducts, cmdNames[0]);
+        if (rootHit) {
+          resolved = rootHit;
+          source = 'xilinx_root';
+          warning = null;
+        }
+      }
     }
   }
 
@@ -263,12 +291,19 @@ function probeBinary(
     available: Boolean(resolved),
     path: resolved,
     version,
+    source,
+    warning,
   };
 }
 
 export function getLocalToolchainStatus(): ToolchainStatusResponse {
   const vivado = probeBinary('vivado', 'VIVADO_BIN', ['vivado'], ['Vivado']);
-  const xsct = probeBinary('xsct', 'XSCT_BIN', ['xsct'], ['Vitis', 'Vivado', 'SDK']);
+  // Strictly resolve XSCT from Vitis / SDK (Vivado-only xsct/xsdb lacks platform create & FreeRTOS embeddedsw)
+  const xsct = probeBinary('xsct', 'XSCT_BIN', ['xsct'], ['Vitis', 'SDK'], {
+    rejectPathRegex: /[/\\]Vivado[/\\]/i,
+    rejectMessage:
+      'Detected xsct inside Vivado directory instead of Vitis/SDK; Vivado XSCT cannot build FreeRTOS BSP/ELF.',
+  });
   const vitis = probeBinary('vitis', 'VITIS_BIN', ['vitis'], ['Vitis']);
   const hwServer = probeBinary(
     'hw_server',
@@ -285,12 +320,51 @@ export function getLocalToolchainStatus(): ToolchainStatusResponse {
   );
   const ssh = probeBinary('ssh', 'SSH_BIN', ['ssh']);
 
+  const artifactsDir = getArtifactsBaseDir();
+  const warnings: string[] = [];
+
+  for (const tool of [vivado, xsct, vitis, hwServer, bootgen, armGcc, ssh]) {
+    if (tool.warning) warnings.push(`${tool.name}: ${tool.warning}`);
+  }
+
+  if (vivado.available && !xsct.available) {
+    if (vitis.available) {
+      warnings.push(
+        `Vitis (${vitis.version || 'detected'}) was found without classic 'xsct' (Vitis 2025.1+ removed xsct). Install Vitis 2022.1–2024.2 for automated FreeRTOS BSP builds.`
+      );
+    } else {
+      warnings.push(
+        'Vivado is installed, but Vitis/XSCT was not found. PL bitstream synthesis works, while PS FreeRTOS ELF compilation requires Vitis.'
+      );
+    }
+  }
+
+  if (vivado.version && xsct.version && vivado.version !== xsct.version) {
+    warnings.push(
+      `Version mismatch: Vivado (${vivado.version}) vs Vitis XSCT (${xsct.version}). Mismatched .xsa archives can fail in Vitis platform create.`
+    );
+  }
+
+  if (/\s/.test(artifactsDir)) {
+    warnings.push(
+      `Workspace path "${artifactsDir}" contains spaces, which breaks Xilinx Vitis GNU Make / Eclipse CDT. Set ARTIFACTS_DIR to a space-free path (e.g. C:\\zynq_ws or /tmp/zynq_ws) in .env.`
+    );
+  }
+
+  if (process.platform === 'win32' && artifactsDir.length > 90) {
+    warnings.push(
+      `Windows workspace path is ${artifactsDir.length} chars; deep Vitis BSP paths may exceed 260-char MAX_PATH. Set ARTIFACTS_DIR=C:\\zynq_ws in .env.`
+    );
+  }
+
   return {
     platform: `${process.platform}-${process.arch}`,
     readyForVivado: vivado.available,
-    readyForVitis: xsct.available || vitis.available,
+    readyForVitis: xsct.available,
     readyForBootgen: bootgen.available,
     readyForJtag: xsct.available || vivado.available,
+    artifactsDir,
+    warnings,
     tools: {
       vivado,
       xsct,
@@ -363,16 +437,28 @@ export function writeWorkspaceArtifacts(
  * produces duplicate keys where CreateProcess may pick the un-updated 'Path'.
  */
 function buildToolEnv(): NodeJS.ProcessEnv {
-  const extraDirs = [
+  const status = getLocalToolchainStatus();
+  const resolvedBins = [
     process.env.VIVADO_BIN,
     process.env.XSCT_BIN,
     process.env.VITIS_BIN,
     process.env.HW_SERVER_BIN,
     process.env.BOOTGEN_BIN,
     process.env.ARM_GCC_BIN,
-  ]
-    .filter((p): p is string => Boolean(p && fs.existsSync(p)))
-    .map((p) => path.dirname(p));
+    status.tools.vivado.path,
+    status.tools.xsct.path,
+    status.tools.vitis.path,
+    status.tools.hwServer.path,
+    status.tools.bootgen.path,
+    status.tools.armGcc.path,
+  ];
+  const extraDirs = Array.from(
+    new Set(
+      resolvedBins
+        .filter((p): p is string => Boolean(p && fs.existsSync(p)))
+        .map((p) => path.dirname(p))
+    )
+  );
 
   const envCopy: NodeJS.ProcessEnv = { ...process.env };
   const pathKey = Object.keys(envCopy).find((k) => k.toUpperCase() === 'PATH') || 'PATH';
@@ -386,6 +472,17 @@ function buildToolEnv(): NodeJS.ProcessEnv {
       if (k.toUpperCase() === 'PATH') delete envCopy[k];
     }
     envCopy[path.delimiter === ';' ? 'Path' : 'PATH'] = merged;
+  }
+
+  // Ensure XILINX_VIVADO / XILINX_VITIS match discovered binaries when server starts without settings64
+  if (status.tools.vivado.path) {
+    const vivRoot = path.dirname(path.dirname(status.tools.vivado.path));
+    if (fs.existsSync(vivRoot)) envCopy.XILINX_VIVADO = vivRoot;
+  }
+  const vitisBin = status.tools.xsct.path || status.tools.vitis.path;
+  if (vitisBin) {
+    const vitisRoot = path.dirname(path.dirname(vitisBin));
+    if (fs.existsSync(vitisRoot)) envCopy.XILINX_VITIS = vitisRoot;
   }
 
   return envCopy;
@@ -575,6 +672,259 @@ function createBuildLogger(buildId: number, stage: string, projectId: number, ru
   return { logLines, append, fail, succeed };
 }
 
+function classifyXilinxFailureHint(stage: string, logLines: string[]): string | undefined {
+  const joined = logLines.join('\n');
+  if (/libtinfo\.so\.5|libncurses\.so\.5|error while loading shared libraries/i.test(joined)) {
+    return 'Missing legacy ncurses/tinfo library on Linux. Install libtinfo5 / ncurses-compat-libs (e.g. Ubuntu: sudo apt install libtinfo5 libncurses5).';
+  }
+  if (/Common 17-345|valid license was not found|FLEXlm|No such feature exists/i.test(joined)) {
+    return 'Vivado reported a missing IP/device license. Check XILINXD_LICENSE_FILE / Vivado License Manager.';
+  }
+  if (/MAX_PATH|filename or extension is too long|The system cannot find the path specified/i.test(joined)) {
+    return 'Path length exceeded Windows MAX_PATH. Set ARTIFACTS_DIR=C:\\zynq_ws in .env and restart the server.';
+  }
+  if (/invalid command name "platform"|invalid command name "app"/i.test(joined)) {
+    return 'XSCT lacks Vitis SDK commands (likely pointed at Vivado-only xsct instead of Vitis/<ver>/bin/xsct). Verify XSCT_BIN in .env.';
+  }
+  if (/Cannot clean \.\/vitis_ws|Permission denied|used by another process/i.test(joined)) {
+    return 'Another Vitis/XSCT or file handle is locking vitis_ws. Close external Vitis GUIs or kill orphaned hw_server/xsct processes.';
+  }
+  if (/no hardware targets|No Xilinx JTAG|Could not find .* target|Connection refused/i.test(joined)) {
+    return 'JTAG probe or hw_server target not reachable. Check USB cable, board power, cable drivers/udev rules, and click Scan JTAG Probes.';
+  }
+  if (stage === 'vitis' && /Unsupported hardware|XSA.*version/i.test(joined)) {
+    return 'Vivado .xsa version is incompatible with this Vitis XSCT version. Align Vivado and Vitis versions.';
+  }
+  return undefined;
+}
+
+export function cleanupStaleRunningBuilds(): number {
+  try {
+    const stale = db
+      .select()
+      .from(buildRuns)
+      .where(eq(buildRuns.status, 'running'))
+      .all();
+    if (stale.length === 0) return 0;
+    const nowNote = `\n[WARN] Marked failed on backend restart (${new Date().toISOString()}) — previous process exited before completion.`;
+    for (const row of stale) {
+      db.update(buildRuns)
+        .set({
+          status: 'failed',
+          logsText: (row.logsText || '') + nowNote,
+        })
+        .where(eq(buildRuns.id, row.id))
+        .run();
+    }
+    serverLog('WARN', 'STARTUP', `Cleaned up ${stale.length} stale 'running' build row(s) left by prior shutdown.`);
+    return stale.length;
+  } catch {
+    return 0;
+  }
+}
+
+export async function verifyLiveToolchain(): Promise<ToolchainVerifyResponse> {
+  const status = getLocalToolchainStatus();
+  const checks: ToolchainVerifyCheck[] = [];
+  const artifactsDir = status.artifactsDir || getArtifactsBaseDir();
+
+  // 1. Workspace directory writability, space & length check
+  try {
+    fs.mkdirSync(artifactsDir, { recursive: true });
+    const probeFile = path.join(artifactsDir, `.write_probe_${Date.now()}`);
+    fs.writeFileSync(probeFile, 'ok', 'utf8');
+    fs.unlinkSync(probeFile);
+    if (/\s/.test(artifactsDir)) {
+      checks.push({
+        id: 'workspace',
+        label: 'Workspace Directory',
+        status: 'fail',
+        detail: `Writable, but contains spaces (${artifactsDir}). Vitis Make fails with spaces; set ARTIFACTS_DIR=C:\\zynq_ws or /tmp/zynq_ws.`,
+      });
+    } else if (process.platform === 'win32' && artifactsDir.length > 90) {
+      checks.push({
+        id: 'workspace',
+        label: 'Workspace Directory',
+        status: 'warn',
+        detail: `Writable (${artifactsDir.length} chars). Consider ARTIFACTS_DIR=C:\\zynq_ws to stay well under Windows MAX_PATH.`,
+      });
+    } else {
+      checks.push({
+        id: 'workspace',
+        label: 'Workspace Directory',
+        status: 'pass',
+        detail: `Writable & clean (${artifactsDir})`,
+      });
+    }
+  } catch (err) {
+    checks.push({
+      id: 'workspace',
+      label: 'Workspace Directory',
+      status: 'fail',
+      detail: `Not writable (${artifactsDir}): ${(err as Error).message}`,
+    });
+  }
+
+  // 2. Vivado live execution probe
+  if (status.tools.vivado.available && status.tools.vivado.path) {
+    const out: string[] = [];
+    try {
+      const code = await runSpawnedCommand(
+        status.tools.vivado.path,
+        ['-version'],
+        artifactsDir,
+        (l) => out.push(l),
+        15000
+      );
+      const banner = out.find((l) => /Vivado v/i.test(l)) || out[0] || `exit ${code}`;
+      checks.push({
+        id: 'vivado',
+        label: 'Vivado CLI (-version)',
+        status: code === 0 ? 'pass' : 'fail',
+        detail: code === 0 ? banner : `Exit ${code}: ${banner}`,
+      });
+    } catch (err) {
+      checks.push({
+        id: 'vivado',
+        label: 'Vivado CLI (-version)',
+        status: 'fail',
+        detail: (err as Error).message,
+      });
+    }
+  } else {
+    checks.push({
+      id: 'vivado',
+      label: 'Vivado CLI',
+      status: 'warn',
+      detail: status.tools.vivado.warning || 'Not found on host (PL synthesis requires Vivado; Mock Runner works without it).',
+    });
+  }
+
+  // 3. Vitis XSCT live script probe (using temp .tcl file — Windows .bat safe)
+  if (status.tools.xsct.available && status.tools.xsct.path) {
+    const tmpDir = path.join(artifactsDir, '_jtag_tmp');
+    fs.mkdirSync(tmpDir, { recursive: true });
+    const tmpTcl = path.join(tmpDir, `verify_${Date.now()}.tcl`);
+    fs.writeFileSync(tmpTcl, 'puts "XSCT_VERIFY_OK"\nexit\n', 'utf8');
+    const out: string[] = [];
+    try {
+      const code = await runSpawnedCommand(
+        status.tools.xsct.path,
+        [tmpTcl],
+        tmpDir,
+        (l) => out.push(l),
+        20000
+      );
+      const sawOk = out.some((l) => l.includes('XSCT_VERIFY_OK'));
+      const hint = code !== 0 ? classifyXilinxFailureHint('vitis', out) : undefined;
+      checks.push({
+        id: 'xsct',
+        label: 'Vitis XSCT CLI',
+        status: code === 0 && sawOk ? 'pass' : 'fail',
+        detail:
+          code === 0 && sawOk
+            ? `Executed cleanly (${status.tools.xsct.version || status.tools.xsct.path})`
+            : `Exit ${code}${hint ? ` — ${hint}` : ` (${out.slice(-2).join(' | ')})`}`,
+      });
+    } catch (err) {
+      checks.push({
+        id: 'xsct',
+        label: 'Vitis XSCT CLI',
+        status: 'fail',
+        detail: (err as Error).message,
+      });
+    } finally {
+      try {
+        if (fs.existsSync(tmpTcl)) fs.unlinkSync(tmpTcl);
+      } catch {
+        // ignore
+      }
+    }
+  } else {
+    checks.push({
+      id: 'xsct',
+      label: 'Vitis XSCT CLI',
+      status: 'warn',
+      detail: status.tools.xsct.warning || 'Vitis XSCT not found (FreeRTOS ELF build requires Vitis 2020.2–2024.2).',
+    });
+  }
+
+  // 4. Bootgen & ARM GCC probe
+  if (status.tools.armGcc.available && status.tools.armGcc.path) {
+    const out: string[] = [];
+    try {
+      const code = await runSpawnedCommand(
+        status.tools.armGcc.path,
+        ['--version'],
+        artifactsDir,
+        (l) => out.push(l),
+        8000
+      );
+      checks.push({
+        id: 'arm_gcc',
+        label: 'ARM Cross-Compiler (arm-none-eabi-gcc)',
+        status: code === 0 ? 'pass' : 'fail',
+        detail: out[0] || `exit ${code}`,
+      });
+    } catch (err) {
+      checks.push({
+        id: 'arm_gcc',
+        label: 'ARM Cross-Compiler',
+        status: 'fail',
+        detail: (err as Error).message,
+      });
+    }
+  } else {
+    checks.push({
+      id: 'arm_gcc',
+      label: 'ARM Cross-Compiler',
+      status: 'warn',
+      detail: 'Not detected directly (XSCT uses Vitis internal GNU toolchain).',
+    });
+  }
+
+  // 5. Linux JTAG udev rules & shared libs advisory
+  if (process.platform === 'linux') {
+    const udevFiles = fs.existsSync('/etc/udev/rules.d')
+      ? fs.readdirSync('/etc/udev/rules.d').filter((f) => /xilinx|digilent|ftdi/i.test(f))
+      : [];
+    checks.push({
+      id: 'linux_udev',
+      label: 'Linux JTAG USB Udev Rules',
+      status: udevFiles.length > 0 ? 'pass' : 'warn',
+      detail:
+        udevFiles.length > 0
+          ? `Found rules: ${udevFiles.join(', ')}`
+          : 'No Xilinx/Digilent udev rules in /etc/udev/rules.d. Run <Vivado>/data/xicom/cable_drivers/lin64/install_script/install_drivers/install_drivers for non-root JTAG.',
+    });
+  }
+
+  // 6. Compatibility warnings
+  for (const w of status.warnings || []) {
+    checks.push({
+      id: `warn_${checks.length}`,
+      label: 'Compatibility Advisory',
+      status: 'warn',
+      detail: w,
+    });
+  }
+
+  const ok = !checks.some((c) => c.status === 'fail');
+  serverLog(ok ? 'INFO' : 'WARN', 'TOOLCHAIN_VERIFY', `Live toolchain verification completed (ok=${ok})`, {
+    pass: checks.filter((c) => c.status === 'pass').length,
+    warn: checks.filter((c) => c.status === 'warn').length,
+    fail: checks.filter((c) => c.status === 'fail').length,
+  });
+
+  return {
+    ok,
+    platform: status.platform,
+    verifiedAt: new Date().toISOString(),
+    checks,
+    status,
+  };
+}
+
 export async function runRealVivadoBuild(buildId: number, projectId: number) {
   const startedAt = Date.now();
   const loaded = loadProjectBundleInput(projectId);
@@ -584,12 +934,20 @@ export async function runRealVivadoBuild(buildId: number, projectId: number) {
   const projSafe = project.name.replace(/[^a-zA-Z0-9_]/g, '_');
   const { artifactDir, bundle } = writeWorkspaceArtifacts(projectId, project, nodes, edges, pins);
   const runLogFile = path.join(artifactDir, 'build', `run_${buildId}_vivado.log`);
-  const { append, fail, succeed } = createBuildLogger(buildId, 'vivado', projectId, runLogFile);
+  const { logLines, append, fail, succeed } = createBuildLogger(buildId, 'vivado', projectId, runLogFile);
 
   try {
     const status = getLocalToolchainStatus();
     append(`[PREFLIGHT] Build #${buildId} | Project #${projectId} (${project.name}) | Platform: ${status.platform}`);
     append(`[PREFLIGHT] Workspace cwd: ${artifactDir} (len=${artifactDir.length}) | Run log: ${runLogFile}`);
+    if (/\s/.test(artifactDir)) {
+      fail(
+        startedAt,
+        `Workspace path contains spaces: "${artifactDir}".`,
+        'Xilinx Vivado/Vitis tools break on paths with spaces. Set ARTIFACTS_DIR=C:\\zynq_ws (Windows) or /tmp/zynq_ws (Linux) in .env and restart the server.'
+      );
+      return;
+    }
     if (process.platform === 'win32' && artifactDir.length > 90) {
       append(`[WARN] Windows path length (${artifactDir.length}) is deep; if Vivado hits MAX_PATH errors, set ARTIFACTS_DIR=C:\\zynq_ws in .env.`);
     }
@@ -612,13 +970,15 @@ export async function runRealVivadoBuild(buildId: number, projectId: number) {
       status.tools.vivado.path,
       ['-mode', 'batch', '-nojournal', '-log', vivadoLogFlag, '-source', 'design_1.tcl'],
       artifactDir,
-      append
+      append,
+      45 * 60 * 1000
     );
 
     if (exitCode !== 0) {
       fail(
         startedAt,
-        `Vivado exited with code ${exitCode}. Inspect native Vivado log at ${path.join(artifactDir, vivadoLogFlag)}.`
+        `Vivado exited with code ${exitCode}. Inspect native Vivado log at ${path.join(artifactDir, vivadoLogFlag)}.`,
+        classifyXilinxFailureHint('vivado', logLines)
       );
       return;
     }
@@ -656,7 +1016,7 @@ export async function runRealVitisBuild(buildId: number, projectId: number) {
   const projSafe = project.name.replace(/[^a-zA-Z0-9_]/g, '_');
   const { artifactDir } = writeWorkspaceArtifacts(projectId, project, nodes, edges, pins);
   const runLogFile = path.join(artifactDir, 'build', `run_${buildId}_vitis.log`);
-  const { append, fail, succeed } = createBuildLogger(buildId, 'vitis', projectId, runLogFile);
+  const { logLines, append, fail, succeed } = createBuildLogger(buildId, 'vitis', projectId, runLogFile);
 
   try {
     const status = getLocalToolchainStatus();
@@ -664,6 +1024,14 @@ export async function runRealVitisBuild(buildId: number, projectId: number) {
 
     append(`[PREFLIGHT] Build #${buildId} | Project #${projectId} (${project.name}) | Platform: ${status.platform}`);
     append(`[PREFLIGHT] Workspace cwd: ${artifactDir} (len=${artifactDir.length}) | Run log: ${runLogFile}`);
+    if (/\s/.test(artifactDir)) {
+      fail(
+        startedAt,
+        `Workspace path contains spaces: "${artifactDir}".`,
+        'Vitis XSCT / GNU Make fails when the workspace path contains spaces. Set ARTIFACTS_DIR=C:\\zynq_ws (Windows) or /tmp/zynq_ws (Linux) in .env.'
+      );
+      return;
+    }
     if (process.platform === 'win32' && artifactDir.length > 90) {
       append(`[WARN] Windows path length (${artifactDir.length}) is deep; Vitis platform/BSP builds often fail above 260 chars. Consider ARTIFACTS_DIR=C:\\zynq_ws in .env.`);
     }
@@ -673,7 +1041,7 @@ export async function runRealVitisBuild(buildId: number, projectId: number) {
     if (!status.tools.xsct.available || !status.tools.xsct.path) {
       fail(
         startedAt,
-        `Xilinx XSCT CLI ('xsct') was not found on this host.`,
+        status.tools.xsct.warning || `Xilinx Vitis XSCT CLI ('xsct') was not found on this host.`,
         process.platform === 'win32'
           ? 'Run "npm run setup:win" or set XSCT_BIN=C:\\Xilinx\\Vitis\\2023.2\\bin\\xsct.bat in .env.'
           : 'Source <Xilinx>/Vitis/2023.2/settings64.sh or set XSCT_BIN in .env.'
@@ -695,13 +1063,15 @@ export async function runRealVitisBuild(buildId: number, projectId: number) {
       status.tools.xsct.path,
       ['vitis_build.tcl'],
       artifactDir,
-      append
+      append,
+      20 * 60 * 1000
     );
 
     if (exitCode !== 0) {
       fail(
         startedAt,
-        `XSCT exited with code ${exitCode}. See complete trace above or ${runLogFile}.`
+        `XSCT exited with code ${exitCode}. See complete trace above or ${runLogFile}.`,
+        classifyXilinxFailureHint('vitis', logLines)
       );
       return;
     }
@@ -908,7 +1278,7 @@ export async function runRealFlashTarget(
   const parsedJtag = normalizeJtagServerUrls(project.jtagServer);
   const { artifactDir } = writeWorkspaceArtifacts(projectId, project, nodes, edges, pins);
   const runLogFile = path.join(artifactDir, 'build', `run_${buildId}_flash_${transport}.log`);
-  const { append, fail, succeed } = createBuildLogger(buildId, `flash:${transport}`, projectId, runLogFile);
+  const { logLines, append, fail, succeed } = createBuildLogger(buildId, `flash:${transport}`, projectId, runLogFile);
 
   try {
     const status = getLocalToolchainStatus();
@@ -955,13 +1325,15 @@ export async function runRealFlashTarget(
           status.tools.vivado.path,
           ['-mode', 'batch', '-nojournal', '-nolog', '-source', 'program_pl_jtag.tcl'],
           artifactDir,
-          append
+          append,
+          180 * 1000
         );
         if (code !== 0) {
           fail(
             startedAt,
             `Vivado Hardware Manager JTAG programming failed (exit ${code}).`,
-            'Verify JTAG USB cable power, Digilent/Xilinx drivers, and click "Scan JTAG Probes" in Target & Flash Settings.'
+            classifyXilinxFailureHint('jtag', logLines) ||
+              'Verify JTAG USB cable power, Digilent/Xilinx drivers, and click "Scan JTAG Probes" in Target & Flash Settings.'
           );
           return;
         }
@@ -983,10 +1355,15 @@ export async function runRealFlashTarget(
             status.tools.xsct.path,
             [path.basename(tmpPlTcl)],
             artifactDir,
-            append
+            append,
+            180 * 1000
           );
           if (code !== 0) {
-            fail(startedAt, `XSCT PL JTAG programming failed (exit ${code}). Check JTAG Debug Probe & hw_server.`);
+            fail(
+              startedAt,
+              `XSCT PL JTAG programming failed (exit ${code}). Check JTAG Debug Probe & hw_server.`,
+              classifyXilinxFailureHint('jtag', logLines)
+            );
             return;
           }
         } finally {
@@ -1028,13 +1405,15 @@ export async function runRealFlashTarget(
         status.tools.xsct.path,
         ['flash_jtag.tcl'],
         artifactDir,
-        append
+        append,
+        180 * 1000
       );
       if (code !== 0) {
         fail(
           startedAt,
           `JTAG deploy failed (exit ${code}).`,
-          'Check Xilinx JTAG Debug Probe cable, EBAZ4205 power, ps7_init.tcl / XSA existence, and hw_server.'
+          classifyXilinxFailureHint('jtag', logLines) ||
+            'Check Xilinx JTAG Debug Probe cable, EBAZ4205 power, ps7_init.tcl / XSA existence, and hw_server.'
         );
         return;
       }

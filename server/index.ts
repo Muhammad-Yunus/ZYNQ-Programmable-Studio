@@ -9,13 +9,22 @@ import { buildBus, type BuildLogEvent } from './toolchain/buildBus';
 import { generateAllCode } from './toolchain/codeGenerator';
 import { runMockVitisBuild, runMockFlashTarget } from './toolchain/mockVitisRunner';
 import { runMockVivadoBuild } from './toolchain/mockVivadoRunner';
-import { getArtifactsBaseDir, getLogFilePath, getRecentServerLogs, serverLog } from './logger';
+import {
+  getArtifactsBaseDir,
+  getInstallLogPath,
+  getInstallVerifyReport,
+  getLogFilePath,
+  getRecentInstallLogs,
+  getRecentServerLogs,
+  serverLog,
+} from './logger';
 import {
   getLocalToolchainStatus,
   runRealFlashTarget,
   runRealVitisBuild,
   runRealVivadoBuild,
   scanJtagProbes,
+  verifyLiveToolchain,
 } from './toolchain/realToolchainRunner';
 import { getBlockLibraryItem, getNodeDomain } from '../src/shared/blockTemplates';
 import type {
@@ -45,20 +54,39 @@ apiRouter.post('/toolchain/jtag-scan', async (req, res) => {
   res.json(result);
 });
 
+apiRouter.post('/toolchain/verify', async (_req, res) => {
+  serverLog('INFO', 'TOOLCHAIN_VERIFY', 'Starting on-demand live CLI & environment verification...');
+  const result = await verifyLiveToolchain();
+  res.json(result);
+});
+
 apiRouter.get('/diagnostics', (_req, res) => {
   const artifactsDir = getArtifactsBaseDir();
+  let artifactsWritable = false;
+  try {
+    fs.mkdirSync(artifactsDir, { recursive: true });
+    fs.accessSync(artifactsDir, fs.constants.W_OK);
+    artifactsWritable = true;
+  } catch {
+    artifactsWritable = false;
+  }
+  const toolchain = getLocalToolchainStatus();
   res.json({
     platform: `${process.platform}-${process.arch}`,
     nodeVersion: process.version,
     pid: process.pid,
     uptimeSec: Math.round(process.uptime()),
     artifactsBaseDir: artifactsDir,
+    artifactsWritable,
     windowsPathWarning:
       process.platform === 'win32' && artifactsDir.length > 90
         ? `Artifacts dir (${artifactsDir.length} chars) is long for Windows Vivado/Vitis; set ARTIFACTS_DIR=C:\\zynq_ws in .env.`
         : null,
     logFile: getLogFilePath(),
-    toolchain: getLocalToolchainStatus(),
+    installLogFile: getInstallLogPath(),
+    installReport: getInstallVerifyReport(),
+    toolchain,
+    recentInstallLogs: getRecentInstallLogs(80),
     recentLogs: getRecentServerLogs(150),
   });
 });

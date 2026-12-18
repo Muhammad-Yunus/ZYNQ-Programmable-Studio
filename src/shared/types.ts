@@ -192,6 +192,8 @@ export interface ToolchainBinaryInfo {
   available: boolean;
   path: string | null;
   version: string | null;
+  source?: 'env' | 'path' | 'xilinx_root' | 'missing';
+  warning?: string | null;
 }
 
 export interface ToolchainStatusResponse {
@@ -200,6 +202,8 @@ export interface ToolchainStatusResponse {
   readyForVitis: boolean;
   readyForBootgen: boolean;
   readyForJtag: boolean;
+  artifactsDir?: string;
+  warnings?: string[];
   tools: {
     vivado: ToolchainBinaryInfo;
     xsct: ToolchainBinaryInfo;
@@ -209,6 +213,21 @@ export interface ToolchainStatusResponse {
     armGcc: ToolchainBinaryInfo;
     ssh: ToolchainBinaryInfo;
   };
+}
+
+export interface ToolchainVerifyCheck {
+  id: string;
+  label: string;
+  status: 'pass' | 'warn' | 'fail';
+  detail: string;
+}
+
+export interface ToolchainVerifyResponse {
+  ok: boolean;
+  platform: string;
+  verifiedAt: string;
+  checks: ToolchainVerifyCheck[];
+  status: ToolchainStatusResponse;
 }
 
 export interface JtagProbeScanResponse {
