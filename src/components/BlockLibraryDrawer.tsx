@@ -281,7 +281,7 @@ export default function BlockLibraryDrawer({
                           ? 'PL Block: Verilog RTL / Vivado IP + PS Vitis C Driver'
                           : 'PS Block: ARM Cortex-A9 FreeRTOS C Task'
                       }) — ${item.vlnv}`}
-                      className="flex items-center justify-between gap-2 px-2 py-1.5 bg-white border border-slate-200 rounded-md text-[11.5px] font-medium text-slate-800 cursor-grab active:cursor-grabbing hover:border-blue-300 hover:bg-blue-50/40 transition-colors"
+                      className="flex items-center justify-between gap-2 px-2 py-1.5 bg-white border border-slate-200 rounded-md text-[11.5px] font-medium text-slate-800 cursor-grab active:cursor-grabbing hover:border-[#CFB904] hover:bg-[#FAF5D4] transition-colors"
                     >
                       <div className="flex items-center gap-2 min-w-0">
                         <LibraryGlyph iconKey={item.iconKey} />

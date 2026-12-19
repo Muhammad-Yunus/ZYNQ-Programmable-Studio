@@ -59,6 +59,7 @@ export default function StudioEditor() {
   const [buildLogs, setBuildLogs] = useState<string[]>([]);
   const [outputNotes, setOutputNotes] = useState<string[]>([]);
   const [isBuildRunning, setIsBuildRunning] = useState(false);
+  const [serialConnected, setSerialConnected] = useState(false);
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
   const [rightWidth, setRightWidth] = useState(540);
   const [isResizingRight, setIsResizingRight] = useState(false);
@@ -262,8 +263,17 @@ export default function StudioEditor() {
   const handleUpdateSelectedNode = useCallback(
     (updated: SchematicNode) => {
       const nextNodes = nodes.map((n) => (n.id === updated.id ? updated : n));
+      const validPinIds = new Set(updated.pins.map((p) => p.id));
+      const nextEdges = edges.filter((e) => {
+        if (e.source === updated.id && !validPinIds.has(e.sourceHandle)) return false;
+        if (e.target === updated.id && !validPinIds.has(e.targetHandle)) return false;
+        return true;
+      });
       setNodes(nextNodes);
-      schedulePersistGraph(nextNodes, edges);
+      if (nextEdges.length !== edges.length) {
+        setEdges(nextEdges);
+      }
+      schedulePersistGraph(nextNodes, nextEdges);
     },
     [edges, nodes, schedulePersistGraph]
   );
@@ -488,6 +498,7 @@ export default function StudioEditor() {
       onFlashTarget={() => void handleFlash('jtag_pl')}
       onDeployRun={() => void handleFlash('jtag_all')}
       isBuildRunning={isBuildRunning}
+      deviceConnected={serialConnected}
       sidebarDrawer={
         <BlockLibraryDrawer
           onAddBlock={(item) => handleAddBlock(item)}
@@ -507,37 +518,67 @@ export default function StudioEditor() {
       {/* Center + Right Split */}
       <div className="flex-1 flex flex-col min-w-0 min-h-0">
         {viewMode === 'code' ? (
-          <div className="flex-1 min-h-0">
-            <CodePanel
-              projectName={project.name}
-              codegen={codegen}
-              builds={builds}
-              fullWidth
+          <>
+            <div className="flex-1 min-h-0">
+              <CodePanel
+                projectName={project.name}
+                codegen={codegen}
+                builds={builds}
+                fullWidth
+              />
+            </div>
+            <TerminalPanel
+              activeTab={terminalTab}
+              onChangeTab={setTerminalTab}
+              logs={buildLogs}
+              outputNotes={outputNotes}
+              isRunning={isBuildRunning}
+              nodes={nodes}
+              project={project}
+              collapsed={terminalCollapsed}
+              onToggleCollapse={() => setTerminalCollapsed((c) => !c)}
+              onSerialConnectionChange={(connected) => setSerialConnected(connected)}
             />
-          </div>
+          </>
         ) : (
           <div className="flex-1 flex min-h-0 overflow-hidden">
-            {/* Center Schematic Canvas */}
-            <div className="flex-1 flex flex-col min-w-0 min-h-0">
-              <SchematicCanvas
+            {/* Center Column: Schematic Canvas + Bottom Dockable Terminal */}
+            <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
+              <div className="flex-1 flex flex-col min-w-0 min-h-0">
+                <SchematicCanvas
+                  projectId={project.id}
+                  nodes={nodes}
+                  edges={edges}
+                  blockBundles={codegen.blockBundles}
+                  selectedNodeId={selectedNodeId}
+                  selectedEdgeId={selectedEdgeId}
+                  onSelectNode={(nid) => setSelectedNodeId(nid)}
+                  onSelectEdge={(eid) => setSelectedEdgeId(eid)}
+                  onInspectBlock={handleInspectBlock}
+                  onNodesChange={handleNodesChange}
+                  onEdgesChange={handleEdgesChange}
+                  onDropLibraryBlock={(item, x, y) => handleAddBlock(item, x, y)}
+                  onRunVivadoTcl={() => void handleRunVivado()}
+                  onProbeSignal={(sig) =>
+                    setOutputNotes((prev) => [
+                      ...prev,
+                      `[${new Date().toLocaleTimeString()}] [PROBE] ${sig}`,
+                    ])
+                  }
+                />
+              </div>
+
+              <TerminalPanel
+                activeTab={terminalTab}
+                onChangeTab={setTerminalTab}
+                logs={buildLogs}
+                outputNotes={outputNotes}
+                isRunning={isBuildRunning}
                 nodes={nodes}
-                edges={edges}
-                blockBundles={codegen.blockBundles}
-                selectedNodeId={selectedNodeId}
-                selectedEdgeId={selectedEdgeId}
-                onSelectNode={(nid) => setSelectedNodeId(nid)}
-                onSelectEdge={(eid) => setSelectedEdgeId(eid)}
-                onInspectBlock={handleInspectBlock}
-                onNodesChange={handleNodesChange}
-                onEdgesChange={handleEdgesChange}
-                onDropLibraryBlock={(item, x, y) => handleAddBlock(item, x, y)}
-                onRunVivadoTcl={() => void handleRunVivado()}
-                onProbeSignal={(sig) =>
-                  setOutputNotes((prev) => [
-                    ...prev,
-                    `[${new Date().toLocaleTimeString()}] [PROBE] ${sig}`,
-                  ])
-                }
+                project={project}
+                collapsed={terminalCollapsed}
+                onToggleCollapse={() => setTerminalCollapsed((c) => !c)}
+                onSerialConnectionChange={(connected) => setSerialConnected(connected)}
               />
             </div>
 
@@ -554,8 +595,8 @@ export default function StudioEditor() {
               onDoubleClick={() => setRightWidth((w) => (w > 600 ? 540 : 720))}
               className={`w-1.5 cursor-col-resize flex items-center justify-center border-l border-slate-200 transition-colors shrink-0 ${
                 isResizingRight
-                  ? 'bg-blue-500/20 border-l-blue-500'
-                  : 'bg-[#F8F9FB] hover:bg-blue-500/15 hover:border-l-blue-400'
+                  ? 'bg-[#CFB904]/30 border-l-[#CFB904]'
+                  : 'bg-[#F8F9FB] hover:bg-[#EAD971]/35 hover:border-l-[#CFB904]'
               }`}
             >
               <div className="w-[2px] h-8 rounded-full bg-slate-300" />
@@ -659,7 +700,7 @@ export default function StudioEditor() {
                 </div>
 
                 {rightTab === 'pinout' && (
-                  <span className="text-[11px] font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded px-2 py-0.5 whitespace-nowrap shrink-0">
+                  <span className="text-[11px] font-semibold text-[#353004] bg-[#F6EEB8] border border-[#CFB904] rounded px-2 py-0.5 whitespace-nowrap shrink-0">
                     {pins.length} active pins (EBAZ4205)
                   </span>
                 )}
@@ -748,20 +789,6 @@ export default function StudioEditor() {
             </aside>
           </div>
         )}
-
-        {/* Bottom Dockable Terminal Panel */}
-        <TerminalPanel
-          activeTab={terminalTab}
-          onChangeTab={setTerminalTab}
-          logs={buildLogs}
-          outputNotes={outputNotes}
-          isRunning={isBuildRunning}
-          isLiveRunning={project.status === 'deployed'}
-          nodes={nodes}
-          project={project}
-          collapsed={terminalCollapsed}
-          onToggleCollapse={() => setTerminalCollapsed((c) => !c)}
-        />
       </div>
     </StudioShell>
   );

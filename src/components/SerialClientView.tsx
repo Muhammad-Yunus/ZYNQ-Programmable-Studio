@@ -49,9 +49,58 @@ interface SerialLogEntry {
 
 interface SerialClientViewProps {
   configuredPortHint: string;
+  onConnectionChange?: (connected: boolean, label: string) => void;
+  onSamplesReceived?: (samples: number[]) => void;
+  onRxBytesChange?: (totalBytes: number) => void;
 }
 
 const BAUD_RATES = [9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600];
+
+/**
+ * Extract real numeric ADC/DSP sample values from a single UART line.
+ * Supports formats such as:
+ *   - "2048" or "-12.5"
+ *   - "2048,2051,2040,..." (CSV)
+ *   - "ADC:2048" / "SAMPLE=1950" / "CH0:2048"
+ *   - JSON: {"samples":[2048,1950,...]} or {"value":2048}
+ */
+function parseSamplesFromLine(rawLine: string): number[] {
+  const line = rawLine.trim();
+  if (!line) return [];
+
+  if (line.startsWith('{') && line.endsWith('}')) {
+    try {
+      const obj = JSON.parse(line) as Record<string, unknown>;
+      if (Array.isArray(obj.samples)) {
+        return obj.samples.filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+      }
+      if (typeof obj.value === 'number' && Number.isFinite(obj.value)) {
+        return [obj.value];
+      }
+      if (typeof obj.adc === 'number' && Number.isFinite(obj.adc)) {
+        return [obj.adc];
+      }
+    } catch {
+      return [];
+    }
+  }
+
+  // Strip common single-channel prefix like "ADC:" / "CH0=" / "RAW:"
+  const stripped = line.replace(/^[A-Za-z][A-Za-z0-9_]*\s*[:=]\s*/, '');
+  const tokens = stripped.split(/[,\s;]+/).filter(Boolean);
+  if (tokens.length === 0) return [];
+
+  const nums: number[] = [];
+  for (const tok of tokens) {
+    if (!/^[+-]?\d+(\.\d+)?$/.test(tok)) {
+      return [];
+    }
+    const n = Number(tok);
+    if (!Number.isFinite(n)) return [];
+    nums.push(n);
+  }
+  return nums;
+}
 
 function formatHex(bytes: Uint8Array): string {
   return Array.from(bytes)
@@ -65,7 +114,12 @@ function nowStamp(): string {
   return `${d.toLocaleTimeString('en-GB', { hour12: false })}.${ms}`;
 }
 
-export default function SerialClientView({ configuredPortHint }: SerialClientViewProps) {
+export default function SerialClientView({
+  configuredPortHint,
+  onConnectionChange,
+  onSamplesReceived,
+  onRxBytesChange,
+}: SerialClientViewProps) {
   const webSerial = (navigator as unknown as WebSerialNavigator).serial;
   const serialSupported = Boolean(webSerial);
 
@@ -134,11 +188,12 @@ export default function SerialClientView({ configuredPortHint }: SerialClientVie
       rxHexBufRef.current = [];
       setConnected(false);
       setPortLabel('');
+      onConnectionChange?.(false, '');
       if (reason) {
         pushEntry('sys', reason);
       }
     },
-    [pushEntry]
+    [onConnectionChange, pushEntry]
   );
 
   useEffect(() => {
@@ -161,7 +216,11 @@ export default function SerialClientView({ configuredPortHint }: SerialClientVie
             if (done) break;
             if (!value || value.length === 0) continue;
 
-            setRxBytes((c) => c + value.length);
+            setRxBytes((c) => {
+              const next = c + value.length;
+              onRxBytesChange?.(next);
+              return next;
+            });
             const textChunk = decoder.decode(value, { stream: true });
             rxLineBufRef.current += textChunk;
             for (let i = 0; i < value.length; i++) {
@@ -175,9 +234,17 @@ export default function SerialClientView({ configuredPortHint }: SerialClientVie
               rxLineBufRef.current = parts[parts.length - 1];
               const hexStr = formatHex(new Uint8Array(rxHexBufRef.current));
               rxHexBufRef.current = [];
+              const parsedBatch: number[] = [];
               complete.forEach((line, idx) => {
                 pushEntry('rx', line, idx === 0 ? hexStr : '');
+                if (onSamplesReceived) {
+                  const vals = parseSamplesFromLine(line);
+                  if (vals.length > 0) parsedBatch.push(...vals);
+                }
               });
+              if (parsedBatch.length > 0 && onSamplesReceived) {
+                onSamplesReceived(parsedBatch);
+              }
             } else if (rxLineBufRef.current.length >= 120 || rxHexBufRef.current.length >= 32) {
               const partial = rxLineBufRef.current;
               const hexStr = formatHex(new Uint8Array(rxHexBufRef.current));
@@ -201,7 +268,7 @@ export default function SerialClientView({ configuredPortHint }: SerialClientVie
         }
       }
     },
-    [pushEntry]
+    [onRxBytesChange, onSamplesReceived, pushEntry]
   );
 
   const handleConnect = async () => {
@@ -237,6 +304,7 @@ export default function SerialClientView({ configuredPortHint }: SerialClientVie
       portRef.current = port;
       setPortLabel(label);
       setConnected(true);
+      onConnectionChange?.(true, label);
       pushEntry('sys', `[Connected] ${label}`);
 
       void startReadLoop(port);
@@ -340,7 +408,7 @@ export default function SerialClientView({ configuredPortHint }: SerialClientVie
               type="button"
               disabled={!serialSupported || connecting}
               onClick={() => void handleConnect()}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-medium bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-semibold bg-[#CFB904] text-[#1F1B06] hover:bg-[#BFA904] disabled:opacity-50"
               title={
                 serialSupported
                   ? 'Select USB-UART serial port (FTDI / CP2102 / CH340 -> EBAZ4205 UART1)'
@@ -427,7 +495,7 @@ export default function SerialClientView({ configuredPortHint }: SerialClientVie
             onClick={() => setShowTimestamps((v) => !v)}
             className={`px-2 py-0.5 rounded text-[10.5px] font-mono border ${
               showTimestamps
-                ? 'bg-blue-50 text-blue-700 border-blue-200'
+                ? 'bg-[#F6EEB8] text-[#353004] border-[#CFB904]'
                 : 'bg-white text-slate-600 border-slate-200'
             }`}
           >
@@ -438,7 +506,7 @@ export default function SerialClientView({ configuredPortHint }: SerialClientVie
             onClick={() => setAutoScroll((v) => !v)}
             className={`px-2 py-0.5 rounded text-[10.5px] font-mono border ${
               autoScroll
-                ? 'bg-blue-50 text-blue-700 border-blue-200'
+                ? 'bg-[#F6EEB8] text-[#353004] border-[#CFB904]'
                 : 'bg-white text-slate-600 border-slate-200'
             }`}
           >
@@ -490,7 +558,7 @@ export default function SerialClientView({ configuredPortHint }: SerialClientVie
               key={e.id}
               className={
                 e.dir === 'tx'
-                  ? 'text-blue-700'
+                  ? 'text-[#645905]'
                   : e.dir === 'sys'
                   ? 'text-slate-500 italic'
                   : 'text-slate-900'
@@ -533,7 +601,7 @@ export default function SerialClientView({ configuredPortHint }: SerialClientVie
               ? 'Type UART command and press Enter...'
               : 'Connect Serial port above to send UART data...'
           }
-          className="flex-1 px-2.5 py-1 rounded border border-slate-200 bg-white font-mono text-[11.5px] text-slate-900 focus:outline-none focus:border-blue-500"
+          className="flex-1 px-2.5 py-1 rounded border border-slate-200 bg-white font-mono text-[11.5px] text-slate-900 focus:outline-none focus:border-[#CFB904]"
         />
         <label className="inline-flex items-center gap-1 text-[11px] font-mono text-slate-600 cursor-pointer select-none">
           <input

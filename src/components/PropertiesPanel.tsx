@@ -15,11 +15,14 @@ import {
   getExternalPinSpec,
   pickHeaderGroupPins,
 } from '../shared/ioPinSpecs';
+import { getPinSide } from '../shared/schematicLayout';
 import type {
   BlockImplementationBundle,
   HeaderGroup,
   PinMapping,
+  PinPort,
   SchematicNode,
+  SignalType,
 } from '../shared/types';
 import type { CodeFileTab } from './CodePanel';
 
@@ -232,6 +235,41 @@ export default function PropertiesPanel({
     await onSaveNodePins(node.id, nextList);
   };
 
+  const leftPorts = node.pins.filter((p) => getPinSide(p) === 'left');
+  const rightPorts = node.pins.filter((p) => getPinSide(p) === 'right');
+
+  const handleAddPort = (side: 'left' | 'right') => {
+    const count = side === 'left' ? leftPorts.length : rightPorts.length;
+    const idPrefix = side === 'left' ? 'in' : 'out';
+    let idx = count;
+    while (node.pins.some((p) => p.id === `${idPrefix}_${idx}`)) {
+      idx++;
+    }
+    const newPort: PinPort = {
+      id: `${idPrefix}_${idx}`,
+      label: side === 'left' ? `in${idx}` : `out${idx}`,
+      side,
+      direction: side === 'left' ? 'in' : 'out',
+      signalType: 'axi_stream',
+    };
+    onUpdateNode({ ...node, pins: [...node.pins, newPort] });
+  };
+
+  const handleUpdatePort = (pinId: string, patch: Partial<Pick<PinPort, 'label' | 'signalType'>>) => {
+    onUpdateNode({
+      ...node,
+      pins: node.pins.map((p) => (p.id === pinId ? { ...p, ...patch } : p)),
+    });
+  };
+
+  const handleRemovePort = (pinId: string) => {
+    if (node.pins.length <= 1) return;
+    onUpdateNode({
+      ...node,
+      pins: node.pins.filter((p) => p.id !== pinId),
+    });
+  };
+
   const hasDedicatedClockGen =
     allNodes.some((n) => n.id !== node.id && n.type === 'clock_gen') ||
     pins.some((p) => p.nodeId !== node.id && p.ebazPin.toUpperCase() === 'N18');
@@ -304,7 +342,7 @@ export default function PropertiesPanel({
           onClick={() => setSubTab('driver')}
           className={`flex-1 py-1 px-2 rounded-xs text-[11px] font-medium transition-colors ${
             subTab === 'driver'
-              ? 'bg-blue-50 text-blue-900 font-semibold border border-blue-300'
+              ? 'bg-[#F6EEB8] text-[#353004] font-semibold border border-[#CFB904]'
               : 'text-slate-600 hover:text-slate-900'
           }`}
         >
@@ -425,6 +463,93 @@ export default function PropertiesPanel({
               </Dropdown>
             </Field>
           )}
+
+          {/* Block Schematic Ports (Left = Inputs, Right = Outputs, Multiple Allowed) */}
+          <div className="col-span-2 pt-2 mt-1 border-t border-slate-200 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <div className="text-[11.5px] font-semibold text-slate-900">
+                  Block Ports (Left = In · Right = Out)
+                </div>
+                <div className="text-[10.5px] text-slate-500">
+                  {leftPorts.length} input · {rightPorts.length} output (supports multiple)
+                </div>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                <Button
+                  size="small"
+                  appearance="outline"
+                  icon={<Add16Regular />}
+                  onClick={() => handleAddPort('left')}
+                >
+                  Input
+                </Button>
+                <Button
+                  size="small"
+                  appearance="outline"
+                  icon={<Add16Regular />}
+                  onClick={() => handleAddPort('right')}
+                >
+                  Output
+                </Button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              {(['left', 'right'] as const).map((side) => {
+                const list = side === 'left' ? leftPorts : rightPorts;
+                return (
+                  <div
+                    key={side}
+                    className="border border-slate-200 rounded bg-[#F8F9FB] divide-y divide-slate-100"
+                  >
+                    <div className="px-2 py-1 text-[10px] font-mono font-semibold uppercase text-slate-600 bg-slate-100/80">
+                      {side === 'left' ? `Inputs (Left · ${list.length})` : `Outputs (Right · ${list.length})`}
+                    </div>
+                    {list.length === 0 ? (
+                      <div className="px-2 py-1.5 text-[10.5px] text-slate-400">None</div>
+                    ) : (
+                      list.map((p) => (
+                        <div key={p.id} className="flex items-center gap-1 px-1.5 py-1 bg-white">
+                          <Input
+                            size="small"
+                            className="font-mono flex-1 min-w-0"
+                            style={{ minWidth: 0 }}
+                            value={p.label}
+                            onChange={(_, d) => handleUpdatePort(p.id, { label: d.value })}
+                          />
+                          <select
+                            value={p.signalType}
+                            onChange={(e) =>
+                              handleUpdatePort(p.id, { signalType: e.target.value as SignalType })
+                            }
+                            aria-label={`Signal type for ${p.label}`}
+                            className="h-6 px-1 rounded border border-slate-200 bg-white text-[10px] font-mono text-slate-700"
+                          >
+                            <option value="axi_stream">AXIS</option>
+                            <option value="axi_mm">AXIM</option>
+                            <option value="clock">CLK</option>
+                            <option value="irq">IRQ</option>
+                            <option value="gpio">GPIO</option>
+                            <option value="analog_lvds">IO</option>
+                          </select>
+                          <button
+                            type="button"
+                            disabled={node.pins.length <= 1}
+                            onClick={() => handleRemovePort(p.id)}
+                            title="Remove port"
+                            className="text-slate-400 hover:text-red-600 disabled:opacity-30 shrink-0"
+                          >
+                            <Delete16Regular className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
 
           {/* Real Hardware External Pinout Section */}
           <div className="col-span-2 pt-2 mt-1 border-t border-slate-200 space-y-2">
@@ -747,7 +872,7 @@ export default function PropertiesPanel({
                 onClick={() => setDriverView('source')}
                 className={`px-2 py-0.5 rounded font-mono text-[10.5px] border ${
                   driverView === 'source'
-                    ? 'bg-blue-50 text-blue-700 border-blue-200 font-semibold'
+                    ? 'bg-[#F6EEB8] text-[#353004] border-[#CFB904] font-semibold'
                     : 'bg-white text-slate-600 border-slate-200'
                 }`}
               >
@@ -758,7 +883,7 @@ export default function PropertiesPanel({
                 onClick={() => setDriverView('header')}
                 className={`px-2 py-0.5 rounded font-mono text-[10.5px] border ${
                   driverView === 'header'
-                    ? 'bg-blue-50 text-blue-700 border-blue-200 font-semibold'
+                    ? 'bg-[#F6EEB8] text-[#353004] border-[#CFB904] font-semibold'
                     : 'bg-white text-slate-600 border-slate-200'
                 }`}
               >
@@ -795,7 +920,7 @@ export default function PropertiesPanel({
             </div>
           </div>
 
-          <div className="px-2 py-1 rounded bg-blue-50/60 border border-blue-100 text-[10.5px] text-blue-900 flex items-center gap-1.5">
+          <div className="px-2 py-1 rounded bg-[#FAF5D4] border border-[#E3D46C] text-[10.5px] text-[#353004] flex items-center gap-1.5">
             <Code16Regular className="shrink-0" />
             <span className="truncate">{bundle.driverSummary}</span>
           </div>

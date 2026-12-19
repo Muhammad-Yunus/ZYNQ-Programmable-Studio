@@ -4,10 +4,20 @@ import {
   AutoFitWidth20Regular,
   Cursor16Regular,
   Delete16Regular,
+  FullScreenMaximize16Regular,
   Play16Regular,
   Subtract16Regular,
 } from '@fluentui/react-icons';
 import { BLOCK_LIBRARY, getNodeDomain, type BlockLibraryItem } from '../shared/blockTemplates';
+import {
+  autoArrangeSchematicNodes,
+  getPinSide,
+  getSchematicBounds,
+  getSchematicNodeHeight as getNodeHeight,
+  SCHEMATIC_NODE_FOOTER_H as NODE_FOOTER_H,
+  SCHEMATIC_NODE_HEADER_H as NODE_HEADER_H,
+  SCHEMATIC_NODE_WIDTH as NODE_WIDTH,
+} from '../shared/schematicLayout';
 import type {
   BlockImplementationBundle,
   PinPort,
@@ -19,6 +29,7 @@ import type {
 export type CanvasToolMode = 'select' | 'wire' | 'probe';
 
 interface SchematicCanvasProps {
+  projectId?: number;
   nodes: SchematicNode[];
   edges: SchematicEdge[];
   blockBundles?: BlockImplementationBundle[];
@@ -32,15 +43,6 @@ interface SchematicCanvasProps {
   onDropLibraryBlock: (item: BlockLibraryItem, x: number, y: number) => void;
   onRunVivadoTcl: () => void;
   onProbeSignal?: (label: string) => void;
-}
-
-const NODE_WIDTH = 172;
-const NODE_HEADER_H = 26;
-const NODE_FOOTER_H = 20;
-
-function getNodeHeight(node: SchematicNode): number {
-  const subtitleLines = node.subtitle ? node.subtitle.split('\n').length : 0;
-  return 94 + subtitleLines * 14;
 }
 
 const HEADER_TONE_STYLES: Record<
@@ -82,280 +84,627 @@ const SIGNAL_COLORS: Record<SignalType, string> = {
 function getPortPosition(node: SchematicNode, pin: PinPort): { x: number; y: number } {
   const w = node.width || NODE_WIDTH;
   const h = getNodeHeight(node);
-  const sameSide = node.pins.filter((p) => p.side === pin.side);
+  const side = getPinSide(pin);
+  const sameSide = node.pins.filter((p) => getPinSide(p) === side);
   const idx = Math.max(
     0,
     sameSide.findIndex((p) => p.id === pin.id)
   );
   const count = sameSide.length || 1;
+  const startY = NODE_HEADER_H + 14;
+  const endY = h - NODE_FOOTER_H - 14;
+  const avail = Math.max(22, endY - startY);
+  const step = count > 1 ? avail / (count - 1) : 0;
+  const y = count === 1 ? startY + avail / 2 : startY + idx * step;
 
-  if (pin.side === 'left') {
-    const startY = NODE_HEADER_H + 14;
-    const avail = Math.max(22, h - NODE_HEADER_H - NODE_FOOTER_H - 22);
-    const step = count > 1 ? avail / (count - 1) : 0;
-    return { x: node.x, y: node.y + (count === 1 ? NODE_HEADER_H + avail / 2 + 4 : startY + idx * step) };
-  }
-  if (pin.side === 'right') {
-    const startY = NODE_HEADER_H + 14;
-    const avail = Math.max(22, h - NODE_HEADER_H - NODE_FOOTER_H - 22);
-    const step = count > 1 ? avail / (count - 1) : 0;
-    return { x: node.x + w, y: node.y + (count === 1 ? NODE_HEADER_H + avail / 2 + 4 : startY + idx * step) };
-  }
-  if (pin.side === 'top') {
-    const step = w / (count + 1);
-    return { x: node.x + step * (idx + 1), y: node.y };
-  }
-  const step = w / (count + 1);
-  return { x: node.x + step * (idx + 1), y: node.y + h };
+  return {
+    x: side === 'left' ? node.x : node.x + w,
+    y: node.y + y,
+  };
 }
 
 type Pt = [number, number];
 
-function getSideNormal(side: PinPort['side']): Pt {
-  switch (side) {
-    case 'right':
-      return [1, 0];
-    case 'left':
-      return [-1, 0];
-    case 'bottom':
-      return [0, 1];
-    case 'top':
-      return [0, -1];
-  }
+interface ObstacleRect {
+  id: string;
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
 }
 
-function evalCubic(p0: Pt, c1: Pt, c2: Pt, p3: Pt, t: number): Pt {
-  const mt = 1 - t;
-  const mt2 = mt * mt;
-  const t2 = t * t;
-  const a = mt2 * mt;
-  const b = 3 * mt2 * t;
-  const c = 3 * mt * t2;
-  const d = t2 * t;
-  return [
-    a * p0[0] + b * c1[0] + c * c2[0] + d * p3[0],
-    a * p0[1] + b * c1[1] + c * c2[1] + d * p3[1],
-  ];
+interface PlacedSeg {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  netKey: string;
 }
 
-function computeBezierControlPoints(
-  sp: Pt,
-  tp: Pt,
-  srcSide: PinPort['side'],
-  tgtSide: PinPort['side'],
-  laneBias: number
-): { c1: Pt; c2: Pt } {
-  const sn = getSideNormal(srcSide);
-  const tn = getSideNormal(tgtSide);
-  const dx = tp[0] - sp[0];
-  const dy = tp[1] - sp[1];
-  const absDx = Math.abs(dx);
-  const absDy = Math.abs(dy);
-
-  const srcHoriz = srcSide === 'left' || srcSide === 'right';
-  const tgtHoriz = tgtSide === 'left' || tgtSide === 'right';
-
-  if (srcHoriz && tgtHoriz) {
-    const isForward =
-      (srcSide === 'right' && tgtSide === 'left' && dx >= 0) ||
-      (srcSide === 'left' && tgtSide === 'right' && dx <= 0);
-
-    if (isForward) {
-      // Smooth classic S-curve between facing ports
-      const off = Math.max(28, Math.min(160, absDx * 0.52));
-      return {
-        c1: [Math.round(sp[0] + sn[0] * off), Math.round(sp[1] + laneBias)],
-        c2: [Math.round(tp[0] + tn[0] * off), Math.round(tp[1] - laneBias)],
-      };
-    }
-
-    if (srcSide !== tgtSide) {
-      // Backward facing ports (e.g., upper block right -> lower block left):
-      // Strictly monotonic Y with smooth horizontal exit/entry handles — never twists or loops
-      const off = Math.max(58, Math.min(108, 44 + absDx * 0.22 + absDy * 0.1));
-      const archY = absDy < 28 ? (sp[1] < 220 ? -54 : 54) : 0;
-      return {
-        c1: [Math.round(sp[0] + sn[0] * off), Math.round(sp[1] + archY + laneBias)],
-        c2: [Math.round(tp[0] + tn[0] * off), Math.round(tp[1] + archY - laneBias)],
-      };
-    }
-
-    // Same-side ports (e.g., right -> right or left -> left)
-    const off = Math.max(48, Math.min(110, 32 + absDy * 0.3));
-    return {
-      c1: [Math.round(sp[0] + sn[0] * off), Math.round(sp[1] + laneBias)],
-      c2: [Math.round(tp[0] + tn[0] * off), Math.round(tp[1] - laneBias)],
-    };
-  }
-
-  if (!srcHoriz && !tgtHoriz) {
-    // Vertical ports (top/bottom)
-    const off = Math.max(36, Math.min(140, absDy * 0.5 + 16));
-    return {
-      c1: [Math.round(sp[0] + laneBias), Math.round(sp[1] + sn[1] * off)],
-      c2: [Math.round(tp[0] - laneBias), Math.round(tp[1] + tn[1] * off)],
-    };
-  }
-
-  // Orthogonal pin pairing (e.g., right -> top, bottom -> left)
-  const dist = Math.hypot(dx, dy);
-  const off = Math.max(40, Math.min(120, dist * 0.45));
-  return {
-    c1: [
-      Math.round(sp[0] + sn[0] * off + (sn[0] === 0 ? laneBias : 0)),
-      Math.round(sp[1] + sn[1] * off + (sn[1] === 0 ? laneBias : 0)),
-    ],
-    c2: [
-      Math.round(tp[0] + tn[0] * off - (tn[0] === 0 ? laneBias : 0)),
-      Math.round(tp[1] + tn[1] * off - (tn[1] === 0 ? laneBias : 0)),
-    ],
-  };
-}
-
-function routeAllEdgesBezier(
-  nodes: SchematicNode[],
-  edges: SchematicEdge[]
-): Array<{
+export interface RenderedEdge {
   edge: SchematicEdge;
   d: string;
   labelX: number;
   labelY: number;
   color: string;
-}> {
-  if (nodes.length === 0 || edges.length === 0) return [];
-  const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+  isBus: boolean;
+  netKey: string;
+}
 
-  // Fan multi-drop wires slightly apart so parallel connections on the same pin stay distinct
-  const portTotals = new Map<string, number>();
-  for (const edge of edges) {
-    portTotals.set(
-      `${edge.source}:${edge.sourceHandle}`,
-      (portTotals.get(`${edge.source}:${edge.sourceHandle}`) ?? 0) + 1
-    );
+export interface WireJunction {
+  key: string;
+  x: number;
+  y: number;
+  color: string;
+  netKey: string;
+  isBus: boolean;
+  edgeIds: string[];
+}
+
+function isBusSignal(signalType: SignalType): boolean {
+  return signalType === 'axi_mm' || signalType === 'axi_stream';
+}
+
+function simplifyOrthoPoints(raw: Pt[]): Pt[] {
+  const dedup: Pt[] = [];
+  for (const p of raw) {
+    const q: Pt = [Math.round(p[0]), Math.round(p[1])];
+    const last = dedup[dedup.length - 1];
+    if (!last || last[0] !== q[0] || last[1] !== q[1]) {
+      dedup.push(q);
+    }
   }
-  const portSeen = new Map<string, number>();
+  if (dedup.length <= 2) return dedup;
+  const out: Pt[] = [dedup[0]];
+  for (let i = 1; i < dedup.length - 1; i++) {
+    const a = out[out.length - 1];
+    const b = dedup[i];
+    const c = dedup[i + 1];
+    const colH = a[1] === b[1] && b[1] === c[1];
+    const colV = a[0] === b[0] && b[0] === c[0];
+    if (!colH && !colV) {
+      out.push(b);
+    }
+  }
+  out.push(dedup[dedup.length - 1]);
+  return out;
+}
 
-  const result: Array<{
+function pointsToPath(pts: Pt[]): string {
+  if (pts.length === 0) return '';
+  let d = `M ${pts[0][0]} ${pts[0][1]}`;
+  for (let i = 1; i < pts.length; i++) {
+    d += ` L ${pts[i][0]} ${pts[i][1]}`;
+  }
+  return d;
+}
+
+function getBestLabelPoint(pts: Pt[]): Pt {
+  if (pts.length === 0) return [0, 0];
+  if (pts.length === 1) return pts[0];
+  let bestLen = -1;
+  let bestPt: Pt = [
+    Math.round((pts[0][0] + pts[1][0]) / 2),
+    Math.round((pts[0][1] + pts[1][1]) / 2),
+  ];
+  // Prefer longest horizontal segment so badges sit flat on a wire run
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i];
+    const b = pts[i + 1];
+    if (a[1] === b[1]) {
+      const len = Math.abs(b[0] - a[0]);
+      if (len > bestLen) {
+        bestLen = len;
+        bestPt = [Math.round((a[0] + b[0]) / 2), a[1]];
+      }
+    }
+  }
+  if (bestLen > 0) return bestPt;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i];
+    const b = pts[i + 1];
+    const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (len > bestLen) {
+      bestLen = len;
+      bestPt = [Math.round((a[0] + b[0]) / 2), Math.round((a[1] + b[1]) / 2)];
+    }
+  }
+  return bestPt;
+}
+
+function horizHitsObstacle(
+  xa: number,
+  xb: number,
+  y: number,
+  obs: ObstacleRect[],
+  pad: number
+): ObstacleRect[] {
+  const minX = Math.min(xa, xb);
+  const maxX = Math.max(xa, xb);
+  if (maxX - minX < 1) return [];
+  const hits: ObstacleRect[] = [];
+  for (const r of obs) {
+    if (y > r.top - pad && y < r.bottom + pad && maxX > r.left - pad && minX < r.right + pad) {
+      hits.push(r);
+    }
+  }
+  return hits;
+}
+
+function vertHitsObstacle(
+  x: number,
+  ya: number,
+  yb: number,
+  obs: ObstacleRect[],
+  pad: number
+): ObstacleRect[] {
+  const minY = Math.min(ya, yb);
+  const maxY = Math.max(ya, yb);
+  if (maxY - minY < 1) return [];
+  const hits: ObstacleRect[] = [];
+  for (const r of obs) {
+    if (x > r.left - pad && x < r.right + pad && maxY > r.top - pad && minY < r.bottom + pad) {
+      hits.push(r);
+    }
+  }
+  return hits;
+}
+
+function verticalTrackConflicts(
+  x: number,
+  ya: number,
+  yb: number,
+  netKey: string,
+  placed: PlacedSeg[],
+  minGap: number
+): boolean {
+  const minY = Math.min(ya, yb);
+  const maxY = Math.max(ya, yb);
+  for (const s of placed) {
+    if (s.netKey === netKey) continue;
+    if (s.x1 !== s.x2) continue;
+    if (Math.abs(s.x1 - x) >= minGap) continue;
+    const sMinY = Math.min(s.y1, s.y2);
+    const sMaxY = Math.max(s.y1, s.y2);
+    if (maxY >= sMinY - 4 && minY <= sMaxY + 4) return true;
+  }
+  return false;
+}
+
+function horizTrackConflicts(
+  y: number,
+  xa: number,
+  xb: number,
+  netKey: string,
+  placed: PlacedSeg[],
+  minGap: number
+): boolean {
+  const minX = Math.min(xa, xb);
+  const maxX = Math.max(xa, xb);
+  for (const s of placed) {
+    if (s.netKey === netKey) continue;
+    if (s.y1 !== s.y2) continue;
+    if (Math.abs(s.y1 - y) >= minGap) continue;
+    const sMinX = Math.min(s.x1, s.x2);
+    const sMaxX = Math.max(s.x1, s.x2);
+    if (maxX >= sMinX - 4 && minX <= sMaxX + 4) return true;
+  }
+  return false;
+}
+
+function pickFreeVerticalX(
+  preferredX: number,
+  minBound: number,
+  maxBound: number,
+  ya: number,
+  yb: number,
+  netKey: string,
+  obs: ObstacleRect[],
+  placed: PlacedSeg[]
+): number {
+  const step = 10;
+  const maxTries = 28;
+  const clampedPref = Math.round(preferredX);
+  for (let i = 0; i <= maxTries; i++) {
+    const offsets = i === 0 ? [0] : [i * step, -i * step];
+    for (const off of offsets) {
+      const cand = clampedPref + off;
+      if (cand < minBound || cand > maxBound) continue;
+      if (vertHitsObstacle(cand, ya, yb, obs, 6).length > 0) continue;
+      if (!verticalTrackConflicts(cand, ya, yb, netKey, placed, 10)) {
+        return cand;
+      }
+    }
+  }
+  // Relax bounds slightly if channel is tight, still avoiding obstacles
+  for (let i = 0; i <= 20; i++) {
+    const offsets = i === 0 ? [0] : [i * step, -i * step];
+    for (const off of offsets) {
+      const cand = clampedPref + off;
+      if (vertHitsObstacle(cand, ya, yb, obs, 4).length > 0) continue;
+      if (!verticalTrackConflicts(cand, ya, yb, netKey, placed, 8)) {
+        return cand;
+      }
+    }
+  }
+  return clampedPref;
+}
+
+function pickFreeHorizY(
+  preferredY: number,
+  xa: number,
+  xb: number,
+  netKey: string,
+  obs: ObstacleRect[],
+  placed: PlacedSeg[],
+  preferDir: -1 | 1 = 1
+): number {
+  const step = 10;
+  const base = Math.round(preferredY);
+  for (let i = 0; i <= 36; i++) {
+    const cand = base + preferDir * i * step;
+    if (horizHitsObstacle(xa, xb, cand, obs, 8).length > 0) continue;
+    if (!horizTrackConflicts(cand, xa, xb, netKey, placed, 10)) {
+      return cand;
+    }
+  }
+  return base;
+}
+
+function recordSegments(pts: Pt[], netKey: string, placed: PlacedSeg[]) {
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i];
+    const b = pts[i + 1];
+    if (a[0] === b[0] || a[1] === b[1]) {
+      placed.push({ x1: a[0], y1: a[1], x2: b[0], y2: b[1], netKey });
+    }
+  }
+}
+
+function routeAllEdgesOrthogonal(
+  nodes: SchematicNode[],
+  edges: SchematicEdge[]
+): {
+  edges: RenderedEdge[];
+  junctions: WireJunction[];
+} {
+  if (nodes.length === 0 || edges.length === 0) {
+    return { edges: [], junctions: [] };
+  }
+
+  const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+  const allObstacles: ObstacleRect[] = nodes.map((n) => ({
+    id: n.id,
+    left: n.x,
+    top: n.y,
+    right: n.x + (n.width || NODE_WIDTH),
+    bottom: n.y + getNodeHeight(n),
+  }));
+
+  interface ResolvedEdge {
     edge: SchematicEdge;
-    d: string;
-    labelX: number;
-    labelY: number;
+    src: SchematicNode;
+    tgt: SchematicNode;
+    srcPin: PinPort;
+    tgtPin: PinPort;
+    srcSide: PinPort['side'];
+    tgtSide: PinPort['side'];
+    sp: Pt;
+    tp: Pt;
+    netKey: string;
+    isBus: boolean;
     color: string;
-  }> = [];
+  }
 
+  const resolved: ResolvedEdge[] = [];
   for (const edge of edges) {
     const src = nodeMap.get(edge.source);
     const tgt = nodeMap.get(edge.target);
     if (!src || !tgt) continue;
-
     const srcPin = src.pins.find((p) => p.id === edge.sourceHandle) || src.pins[0];
     const tgtPin = tgt.pins.find((p) => p.id === edge.targetHandle) || tgt.pins[0];
     if (!srcPin || !tgtPin) continue;
-
     const spObj = getPortPosition(src, srcPin);
     const tpObj = getPortPosition(tgt, tgtPin);
-    const sp: Pt = [Math.round(spObj.x), Math.round(spObj.y)];
-    const tp: Pt = [Math.round(tpObj.x), Math.round(tpObj.y)];
-
-    const srcKey = `${src.id}:${srcPin.id}`;
-    const srcIdx = portSeen.get(srcKey) ?? 0;
-    portSeen.set(srcKey, srcIdx + 1);
-    const srcTotal = portTotals.get(srcKey) ?? 1;
-    const laneBias = (srcIdx - (srcTotal - 1) / 2) * 10;
-
-    const { c1, c2 } = computeBezierControlPoints(sp, tp, srcPin.side, tgtPin.side, laneBias);
-    const mid = evalCubic(sp, c1, c2, tp, 0.5);
-
-    result.push({
+    resolved.push({
       edge,
-      d: `M ${sp[0]} ${sp[1]} C ${c1[0]} ${c1[1]}, ${c2[0]} ${c2[1]}, ${tp[0]} ${tp[1]}`,
-      labelX: mid[0],
-      labelY: mid[1],
+      src,
+      tgt,
+      srcPin,
+      tgtPin,
+      srcSide: getPinSide(srcPin),
+      tgtSide: getPinSide(tgtPin),
+      sp: [Math.round(spObj.x), Math.round(spObj.y)],
+      tp: [Math.round(tpObj.x), Math.round(tpObj.y)],
+      netKey: `${src.id}:${srcPin.id}`,
+      isBus: isBusSignal(edge.signalType),
       color: SIGNAL_COLORS[edge.signalType] || '#2563EB',
     });
   }
 
-  return result;
-}
-
-function autoArrangeSchematicNodes(
-  nodes: SchematicNode[],
-  edges: SchematicEdge[]
-): SchematicNode[] {
-  if (nodes.length === 0) return nodes;
-  const incoming = new Map<string, string[]>();
-  const outgoing = new Map<string, string[]>();
-  for (const n of nodes) {
-    incoming.set(n.id, []);
-    outgoing.set(n.id, []);
-  }
-  for (const e of edges) {
-    if (e.source === e.target) continue;
-    outgoing.get(e.source)?.push(e.target);
-    incoming.get(e.target)?.push(e.source);
+  // Group edges by source port so multi-drop nets share one vertical trunk like Vivado
+  const groups = new Map<string, ResolvedEdge[]>();
+  for (const item of resolved) {
+    const list = groups.get(item.netKey);
+    if (list) list.push(item);
+    else groups.set(item.netKey, [item]);
   }
 
-  // Longest-path layering with cycle protection
-  const layer = new Map<string, number>();
-  const visiting = new Set<string>();
-  const computeLayer = (id: string): number => {
-    if (layer.has(id)) return layer.get(id)!;
-    if (visiting.has(id)) return 0;
-    visiting.add(id);
-    const preds = incoming.get(id) || [];
-    let lvl = 0;
-    for (const p of preds) {
-      lvl = Math.max(lvl, computeLayer(p) + 1);
-    }
-    visiting.delete(id);
-    layer.set(id, lvl);
-    return lvl;
-  };
-  for (const n of nodes) computeLayer(n.id);
-
-  // Group into columns and preserve vertical order / predecessor barycenter
-  const colMap = new Map<number, SchematicNode[]>();
-  for (const n of nodes) {
-    const c = layer.get(n.id) ?? 0;
-    const list = colMap.get(c) || [];
-    list.push(n);
-    colMap.set(c, list);
-  }
-
-  const maxCol = Math.max(0, ...colMap.keys());
-  const yCenter = new Map<string, number>();
-  for (const n of nodes) {
-    yCenter.set(n.id, n.y);
-  }
-
-  const COL_X_STEP = 272; // 166px block + 106px routing gutter
-  const ROW_GAP = 48;
-  const positioned = new Map<string, { x: number; y: number }>();
-
-  for (let c = 0; c <= maxCol; c++) {
-    const colNodes = colMap.get(c) || [];
-    colNodes.sort((a, b) => {
-      const aPreds = (incoming.get(a.id) || []).map((id) => yCenter.get(id) ?? a.y);
-      const bPreds = (incoming.get(b.id) || []).map((id) => yCenter.get(id) ?? b.y);
-      const aScore = aPreds.length ? aPreds.reduce((s, v) => s + v, 0) / aPreds.length : a.y;
-      const bScore = bPreds.length ? bPreds.reduce((s, v) => s + v, 0) / bPreds.length : b.y;
-      return aScore - bScore;
-    });
-
-    let curY = 48;
-    for (const n of colNodes) {
-      const snappedX = Math.round((48 + c * COL_X_STEP) / 16) * 16;
-      const snappedY = Math.round(curY / 16) * 16;
-      positioned.set(n.id, { x: snappedX, y: snappedY });
-      yCenter.set(n.id, snappedY);
-      curY = snappedY + getNodeHeight(n) + ROW_GAP;
-    }
-  }
-
-  return nodes.map((n) => {
-    const pos = positioned.get(n.id);
-    return pos ? { ...n, x: pos.x, y: pos.y } : n;
+  // Sort groups left-to-right (bus nets first for clean primary trunks)
+  const orderedGroups = Array.from(groups.values()).sort((a, b) => {
+    const busDiff = (b[0].isBus ? 1 : 0) - (a[0].isBus ? 1 : 0);
+    if (busDiff !== 0) return busDiff;
+    const xDiff = a[0].sp[0] - b[0].sp[0];
+    if (xDiff !== 0) return xDiff;
+    return a[0].sp[1] - b[0].sp[1];
   });
+
+  const placed: PlacedSeg[] = [];
+  const renderedEdges: RenderedEdge[] = [];
+  const junctions: WireJunction[] = [];
+
+  const STUB = 22;
+
+  for (const group of orderedGroups) {
+    const first = group[0];
+    const netKey = first.netKey;
+    const sp = first.sp;
+    const srcDir = first.srcSide === 'left' ? -1 : 1;
+    const srcExitX = sp[0] + srcDir * STUB;
+
+    // Classify forward vs backward edges within this net
+    const forward = group.filter((r) => {
+      const tgtDir = r.tgtSide === 'left' ? -1 : 1;
+      return srcDir === 1 && tgtDir === -1 && r.tp[0] >= sp[0] + STUB * 2;
+    });
+    const others = group.filter((r) => !forward.includes(r));
+
+    const branchMap = new Map<number, string[]>();
+    const trunkYs: number[] = [];
+    let sharedTrunkX: number | null = null;
+
+    if (forward.length > 0) {
+      // Find nearest target X so the shared trunk fits cleanly before the closest destination
+      const minTargetX = Math.min(...forward.map((r) => r.tp[0]));
+      const minTargetEntryX = minTargetX - STUB;
+      const allYs = [sp[1], ...forward.map((r) => r.tp[1])];
+      const spanMinY = Math.min(...allYs);
+      const spanMaxY = Math.max(...allYs);
+
+      // Filter obstacles that aren't the source node itself
+      const trunkObs = allObstacles.filter((r) => r.id !== first.src.id);
+
+      // Keep multi-drop trunks near the source stub so they clear long left-side target labels
+      const preferredX =
+        forward.length > 1
+          ? Math.min(srcExitX + 4, minTargetEntryX)
+          : Math.round((srcExitX + minTargetEntryX) / 2);
+
+      const minBound = Math.min(srcExitX, minTargetEntryX);
+      const maxBound = Math.max(srcExitX, minTargetEntryX);
+      sharedTrunkX = pickFreeVerticalX(
+        preferredX,
+        minBound,
+        maxBound,
+        spanMinY,
+        spanMaxY,
+        netKey,
+        trunkObs,
+        placed
+      );
+
+      // Register source stub attachment on trunk
+      if (spanMaxY - spanMinY > 2) {
+        trunkYs.push(sp[1]);
+        branchMap.set(sp[1], []);
+      }
+
+      // Sort targets vertically for clean trunk traversal
+      const sortedFwd = [...forward].sort((a, b) => a.tp[1] - b.tp[1]);
+      for (const item of sortedFwd) {
+        const tp = item.tp;
+        const otherObs = allObstacles.filter(
+          (r) => r.id !== item.src.id && r.id !== item.tgt.id
+        );
+
+        let pts: Pt[];
+        const directHits = horizHitsObstacle(sharedTrunkX, tp[0], tp[1], otherObs, 6);
+        const verticalHits = vertHitsObstacle(sharedTrunkX, sp[1], tp[1], otherObs, 6);
+
+        if (directHits.length === 0 && verticalHits.length === 0) {
+          pts = [sp, [sharedTrunkX, sp[1]], [sharedTrunkX, tp[1]], tp];
+        } else {
+          // Route around blocking nodes via a clear horizontal corridor above or below
+          const allHits = [...directHits, ...verticalHits];
+          const blockTop = Math.min(...allHits.map((h) => h.top));
+          const blockBottom = Math.max(...allHits.map((h) => h.bottom));
+          const avgY = (sp[1] + tp[1]) / 2;
+          const goAbove = Math.abs(avgY - blockTop) <= Math.abs(blockBottom - avgY);
+          const prefCorridorY = goAbove ? blockTop - 22 : blockBottom + 22;
+          const entryX = pickFreeVerticalX(
+            tp[0] - STUB,
+            sharedTrunkX + 12,
+            tp[0] - 12,
+            Math.min(prefCorridorY, tp[1]),
+            Math.max(prefCorridorY, tp[1]),
+            netKey,
+            allObstacles.filter((r) => r.id !== item.tgt.id),
+            placed
+          );
+          const corridorY = pickFreeHorizY(
+            prefCorridorY,
+            sharedTrunkX,
+            entryX,
+            netKey,
+            allObstacles,
+            placed,
+            goAbove ? -1 : 1
+          );
+          pts = [
+            sp,
+            [sharedTrunkX, sp[1]],
+            [sharedTrunkX, corridorY],
+            [entryX, corridorY],
+            [entryX, tp[1]],
+            tp,
+          ];
+        }
+
+        const clean = simplifyOrthoPoints(pts);
+        recordSegments(clean, netKey, placed);
+
+        // Track trunk attachment Y for multi-drop junction dot calculation
+        if (clean.length >= 2) {
+          const trunkSeg = clean.find((p, i) => {
+            const next = clean[i + 1];
+            return next && p[0] === sharedTrunkX && next[0] === sharedTrunkX;
+          });
+          if (trunkSeg) {
+            const idx = clean.indexOf(trunkSeg);
+            const yA = clean[idx][1];
+            const yB = clean[idx + 1][1];
+            // The Y farthest from sp[1] along the trunk is where this edge branches out
+            const branchY = Math.abs(yA - sp[1]) >= Math.abs(yB - sp[1]) ? yA : yB;
+            trunkYs.push(branchY);
+            const list = branchMap.get(branchY) ?? [];
+            list.push(item.edge.id);
+            branchMap.set(branchY, list);
+            // Also track edge id on sp[1] so selecting any edge highlights the source tee
+            const srcList = branchMap.get(sp[1]) ?? [];
+            srcList.push(item.edge.id);
+            branchMap.set(sp[1], srcList);
+          } else {
+            // Collinear horizontal edge straight across trunk
+            trunkYs.push(sp[1]);
+            const srcList = branchMap.get(sp[1]) ?? [];
+            srcList.push(item.edge.id);
+            branchMap.set(sp[1], srcList);
+          }
+        }
+
+        const [lx, ly] = getBestLabelPoint(clean);
+        renderedEdges.push({
+          edge: item.edge,
+          d: pointsToPath(clean),
+          labelX: lx,
+          labelY: ly,
+          color: item.color,
+          isBus: item.isBus,
+          netKey,
+        });
+      }
+
+      // Emit Vivado-style junction dots at multi-drop branch points on the shared trunk
+      if (sharedTrunkX !== null && forward.length >= 2 && trunkYs.length >= 2) {
+        const minY = Math.min(...trunkYs);
+        const maxY = Math.max(...trunkYs);
+        const uniqueYs = Array.from(new Set(trunkYs)).sort((a, b) => a - b);
+        for (const y of uniqueYs) {
+          const edgeIds = branchMap.get(y) ?? [];
+          const isInterior = y > minY && y < maxY;
+          const isMultiBranchAtEnd = edgeIds.length >= 2 && (y === sp[1] ? false : true);
+          // Also dot source tee if a branch goes straight horizontally AND trunk goes up/down
+          const isSrcStraightTee = y === sp[1] && forward.some((f) => f.tp[1] === sp[1]);
+          if (isInterior || isSrcStraightTee || isMultiBranchAtEnd) {
+            junctions.push({
+              key: `${netKey}@${sharedTrunkX},${y}`,
+              x: sharedTrunkX,
+              y,
+              color: first.color,
+              netKey,
+              isBus: first.isBus,
+              edgeIds: edgeIds.length > 0 ? edgeIds : forward.map((f) => f.edge.id),
+            });
+          }
+        }
+      }
+    }
+
+    // Route backward, same-side, or stacked edges cleanly outside block bodies
+    for (const item of others) {
+      const tp = item.tp;
+      const tgtDir = item.tgtSide === 'left' ? -1 : 1;
+      const srcTop = item.src.y;
+      const srcBottom = item.src.y + getNodeHeight(item.src);
+      const tgtTop = item.tgt.y;
+      const tgtBottom = item.tgt.y + getNodeHeight(item.tgt);
+
+      // Determine horizontal corridor between source & target or outside both
+      const midGapTop = Math.min(srcBottom, tgtBottom);
+      const midGapBottom = Math.max(srcTop, tgtTop);
+      const hasVerticalGap = midGapBottom - midGapTop >= 28;
+      const preferAbove = !hasVerticalGap && sp[1] <= (srcTop + srcBottom) / 2;
+
+      const prefExitX =
+        sharedTrunkX !== null && srcDir === 1 ? sharedTrunkX : sp[0] + srcDir * STUB;
+      const exitX = pickFreeVerticalX(
+        prefExitX,
+        Math.min(prefExitX - 40, prefExitX + 40),
+        Math.max(prefExitX - 40, prefExitX + 40),
+        Math.min(sp[1], tp[1]),
+        Math.max(sp[1], tp[1]),
+        netKey,
+        allObstacles.filter((r) => r.id !== item.src.id),
+        placed
+      );
+      const entryX = pickFreeVerticalX(
+        tp[0] + tgtDir * STUB,
+        Math.min(tp[0] + tgtDir * STUB - 40, tp[0] + tgtDir * STUB + 40),
+        Math.max(tp[0] + tgtDir * STUB - 40, tp[0] + tgtDir * STUB + 40),
+        Math.min(sp[1], tp[1]),
+        Math.max(sp[1], tp[1]),
+        netKey,
+        allObstacles.filter((r) => r.id !== item.tgt.id),
+        placed
+      );
+
+      let prefCorridorY: number;
+      let dir: -1 | 1 = 1;
+      if (hasVerticalGap) {
+        prefCorridorY = Math.round((midGapTop + midGapBottom) / 2);
+        dir = 1;
+      } else if (preferAbove) {
+        prefCorridorY = Math.min(srcTop, tgtTop) - 24;
+        dir = -1;
+      } else {
+        prefCorridorY = Math.max(srcBottom, tgtBottom) + 24;
+        dir = 1;
+      }
+
+      const corridorY = pickFreeHorizY(
+        prefCorridorY,
+        exitX,
+        entryX,
+        netKey,
+        allObstacles,
+        placed,
+        dir
+      );
+
+      const clean = simplifyOrthoPoints([
+        sp,
+        [exitX, sp[1]],
+        [exitX, corridorY],
+        [entryX, corridorY],
+        [entryX, tp[1]],
+        tp,
+      ]);
+      recordSegments(clean, netKey, placed);
+
+      const [lx, ly] = getBestLabelPoint(clean);
+      renderedEdges.push({
+        edge: item.edge,
+        d: pointsToPath(clean),
+        labelX: lx,
+        labelY: ly,
+        color: item.color,
+        isBus: item.isBus,
+        netKey,
+      });
+    }
+  }
+
+  return { edges: renderedEdges, junctions };
 }
 
 function NodeSchematicArt({ type, category }: { type: string; category: SchematicNode['category'] }) {
@@ -473,6 +822,7 @@ function NodeSchematicArt({ type, category }: { type: string; category: Schemati
 }
 
 export default function SchematicCanvas({
+  projectId,
   nodes,
   edges,
   blockBundles = [],
@@ -499,6 +849,7 @@ export default function SchematicCanvas({
   const panRef = useRef(pan);
   zoomRef.current = zoom;
   panRef.current = pan;
+  const userAdjustedViewRef = useRef(false);
 
   const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
   const dragOffsetRef = useRef({ dx: 0, dy: 0 });
@@ -508,9 +859,93 @@ export default function SchematicCanvas({
   const [isPanning, setIsPanning] = useState(false);
   const panStartRef = useRef({ mx: 0, my: 0, px: 0, py: 0 });
 
+  const fitToCanvas = useCallback((targetNodes: SchematicNode[] = liveNodesRef.current) => {
+    const el = containerRef.current;
+    if (!el || targetNodes.length === 0) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.width < 120 || rect.height < 120) return;
+
+    const bounds = getSchematicBounds(targetNodes);
+    // Reserve dynamic horizontal room for left/right port labels near the outer edges
+    let maxLeftLabelChars = 0;
+    let maxRightLabelChars = 0;
+    for (const n of targetNodes) {
+      const nw = n.width || NODE_WIDTH;
+      if (n.x - bounds.minX < 180) {
+        for (const p of n.pins) {
+          if (getPinSide(p) === 'left') {
+            maxLeftLabelChars = Math.max(maxLeftLabelChars, p.label.length);
+          }
+        }
+      }
+      if (bounds.maxX - (n.x + nw) < 180) {
+        for (const p of n.pins) {
+          if (getPinSide(p) === 'right' && p.label !== 'm_axis' && p.label !== 'm_axi') {
+            maxRightLabelChars = Math.max(maxRightLabelChars, p.label.length);
+          }
+        }
+      }
+    }
+    const labelPadLeft = Math.min(110, Math.max(40, maxLeftLabelChars * 6.5 + 16));
+    const labelPadRight = Math.min(88, Math.max(36, maxRightLabelChars * 6.5 + 16));
+    const contentW = bounds.width + labelPadLeft + labelPadRight;
+    const contentH = bounds.height + 24;
+
+    const padTop = 64;
+    const padBottom = 112;
+    const padSide = 36;
+    const availW = Math.max(200, rect.width - padSide * 2);
+    const availH = Math.max(180, rect.height - padTop - padBottom);
+
+    const rawScale = Math.min(availW / contentW, availH / contentH);
+    const nextZoom = Math.min(1.05, Math.max(0.28, Number(rawScale.toFixed(3))));
+
+    const worldCenterX = bounds.minX - labelPadLeft + contentW / 2;
+    const worldCenterY = bounds.minY - 12 + contentH / 2;
+
+    const viewCenterX = rect.width / 2;
+    const viewCenterY = padTop + availH / 2;
+
+    const nextPan = {
+      x: Math.round(viewCenterX - worldCenterX * nextZoom),
+      y: Math.round(viewCenterY - worldCenterY * nextZoom),
+    };
+
+    zoomRef.current = nextZoom;
+    panRef.current = nextPan;
+    setZoom(nextZoom);
+    setPan(nextPan);
+  }, []);
+
+  // Auto-fit when opening a project or switching between projects
+  useEffect(() => {
+    userAdjustedViewRef.current = false;
+    const raf = requestAnimationFrame(() => fitToCanvas(liveNodesRef.current));
+    return () => cancelAnimationFrame(raf);
+  }, [projectId, fitToCanvas]);
+
+  // Keep canvas cleanly centered on resize / splitter drag until user manually pans or zooms
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    let raf = 0;
+    const ro = new ResizeObserver(() => {
+      if (userAdjustedViewRef.current) return;
+      if (raf) cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => fitToCanvas(liveNodesRef.current));
+    });
+    ro.observe(el);
+    return () => {
+      if (raf) cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
+  }, [fitToCanvas]);
+
   const [pendingWire, setPendingWire] = useState<{
     nodeId: string;
     pinId: string;
+    direction: PinPort['direction'];
+    side: 'left' | 'right';
     signalType: SignalType;
     x: number;
     y: number;
@@ -557,6 +992,7 @@ export default function SchematicCanvas({
         y: cursorY - worldY * nextZoom,
       };
 
+      userAdjustedViewRef.current = true;
       zoomRef.current = nextZoom;
       panRef.current = nextPan;
       setZoom(nextZoom);
@@ -648,6 +1084,7 @@ export default function SchematicCanvas({
     }
 
     if (isPanning) {
+      userAdjustedViewRef.current = true;
       setPan({
         x: panStartRef.current.px + (e.clientX - panStartRef.current.mx),
         y: panStartRef.current.py + (e.clientY - panStartRef.current.my),
@@ -698,6 +1135,8 @@ export default function SchematicCanvas({
       setPendingWire({
         nodeId: node.id,
         pinId: pin.id,
+        direction: pin.direction,
+        side: getPinSide(pin),
         signalType: pin.signalType,
         x: portPos.x,
         y: portPos.y,
@@ -709,20 +1148,45 @@ export default function SchematicCanvas({
 
     if (pendingWire.nodeId === node.id && pendingWire.pinId === pin.id) {
       setPendingWire(null);
+      setMouseWorld(null);
       return;
     }
 
+    // Orient edge from output (right) -> input (left) even if the user started on an input pin
+    const flip = pendingWire.side === 'left' && getPinSide(pin) === 'right';
+    const srcNodeId = flip ? node.id : pendingWire.nodeId;
+    const srcPinId = flip ? pin.id : pendingWire.pinId;
+    const tgtNodeId = flip ? pendingWire.nodeId : node.id;
+    const tgtPinId = flip ? pendingWire.pinId : pin.id;
+
+    const alreadyExists = edges.some(
+      (ed) =>
+        ed.source === srcNodeId &&
+        ed.sourceHandle === srcPinId &&
+        ed.target === tgtNodeId &&
+        ed.targetHandle === tgtPinId
+    );
+    if (alreadyExists) {
+      setPendingWire(null);
+      setMouseWorld(null);
+      return;
+    }
+
+    const sigType =
+      pendingWire.signalType === 'irq' || pin.signalType === 'irq'
+        ? 'irq'
+        : flip
+        ? pin.signalType
+        : pendingWire.signalType;
+
     const newEdge: SchematicEdge = {
-      id: `edge_${Date.now().toString(36)}`,
-      source: pendingWire.nodeId,
-      sourceHandle: pendingWire.pinId,
-      target: node.id,
-      targetHandle: pin.id,
-      signalType: pendingWire.signalType === 'irq' || pin.signalType === 'irq' ? 'irq' : pendingWire.signalType,
-      label:
-        pendingWire.signalType === 'irq' || pin.signalType === 'irq'
-          ? 'IRQ_F2P[0]'
-          : undefined,
+      id: `edge_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+      source: srcNodeId,
+      sourceHandle: srcPinId,
+      target: tgtNodeId,
+      targetHandle: tgtPinId,
+      signalType: sigType,
+      label: sigType === 'irq' ? 'IRQ_F2P[0]' : undefined,
     };
 
     onEdgesChange([...edges, newEdge]);
@@ -742,11 +1206,23 @@ export default function SchematicCanvas({
 
   const handleAutoLayout = () => {
     const arranged = autoArrangeSchematicNodes(nodes, edges);
+    liveNodesRef.current = arranged;
     onNodesChange(arranged, true);
-    setPan({ x: 32, y: 36 });
+    userAdjustedViewRef.current = false;
+    requestAnimationFrame(() => fitToCanvas(arranged));
   };
 
-  const renderedEdges = useMemo(() => routeAllEdgesBezier(nodes, edges), [nodes, edges]);
+  const { edges: renderedEdges, junctions } = useMemo(
+    () => routeAllEdgesOrthogonal(nodes, edges),
+    [nodes, edges]
+  );
+  const minimapViewBox = useMemo(() => {
+    const b = getSchematicBounds(nodes);
+    const pad = 48;
+    return `${Math.floor(b.minX - pad)} ${Math.floor(b.minY - pad)} ${Math.ceil(
+      b.width + pad * 2
+    )} ${Math.ceil(b.height + pad * 2)}`;
+  }, [nodes]);
 
   return (
     <div
@@ -793,7 +1269,7 @@ export default function SchematicCanvas({
           onClick={() => setToolMode('wire')}
           className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-[12px] font-medium transition-colors whitespace-nowrap ${
             toolMode === 'wire'
-              ? 'bg-blue-600 text-white'
+              ? 'bg-[#CFB904] text-[#1F1B06] font-semibold'
               : 'text-slate-700 hover:bg-slate-100'
           }`}
         >
@@ -833,7 +1309,7 @@ export default function SchematicCanvas({
           type="button"
           onClick={onRunVivadoTcl}
           title="Run Vivado Block Design Synthesis & Bitstream"
-          className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-[12px] font-medium text-blue-700 hover:bg-blue-50 transition-colors whitespace-nowrap"
+          className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-[12px] font-semibold text-[#494107] hover:bg-[#FAF5D4] transition-colors whitespace-nowrap"
         >
           <Play16Regular />
           <span>Vivado Bitstream</span>
@@ -853,7 +1329,7 @@ export default function SchematicCanvas({
 
       {/* Pending wire banner */}
       {pendingWire && (
-        <div className="absolute top-3 right-3 z-20 bg-blue-600 text-white text-[11px] font-medium px-2.5 py-1 rounded shadow-xs">
+        <div className="absolute top-3 right-3 z-20 bg-[#EAD971] border border-[#CFB904] text-[#1F1B06] text-[11px] font-semibold px-2.5 py-1 rounded shadow-xs">
           Click a target pin to connect net (Esc / click background to cancel)
         </div>
       )}
@@ -868,13 +1344,15 @@ export default function SchematicCanvas({
           inset: 0,
         }}
       >
-        {/* SVG Obstacle-Free Orthogonal Wires Layer */}
+        {/* SVG Vivado IP Integrator-Style Orthogonal Interconnect Layer */}
         <svg
           className="overflow-visible pointer-events-none"
           style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1 }}
         >
-          {renderedEdges.map(({ edge, d, labelX, labelY, color }) => {
+          {renderedEdges.map(({ edge, d, labelX, labelY, color, isBus }) => {
             const isSel = selectedEdgeId === edge.id;
+            const strokeWidth = isBus ? (isSel ? 4.2 : 3.2) : isSel ? 2.6 : 1.7;
+            const haloWidth = isBus ? (isSel ? 6.6 : 5.4) : isSel ? 4.8 : 3.8;
             return (
               <g key={edge.id} className="pointer-events-auto cursor-pointer">
                 {/* Invisible wider hit target */}
@@ -892,64 +1370,88 @@ export default function SchematicCanvas({
                     }
                   }}
                 />
-                {/* Crisp white halo under wires so crossings stay distinct */}
+                {/* Crisp canvas halo under wires so crossings stay distinct */}
                 <path
                   d={d}
                   fill="none"
                   stroke="#F8F9FB"
-                  strokeWidth={isSel ? 5 : 4}
-                  strokeLinejoin="round"
-                  strokeLinecap="round"
+                  strokeWidth={haloWidth}
+                  strokeLinejoin="miter"
+                  strokeLinecap="square"
                 />
                 <path
                   d={d}
                   fill="none"
                   stroke={isSel ? '#0F172A' : color}
-                  strokeWidth={isSel ? 2.6 : 1.75}
-                  strokeLinejoin="round"
-                  strokeLinecap="round"
+                  strokeWidth={strokeWidth}
+                  strokeLinejoin="miter"
+                  strokeLinecap="square"
                 />
                 {edge.label === 'IRQ_F2P[0]' && (
-                  <g transform={`translate(${Math.round(labelX) - 42}, ${Math.round(labelY) - 10})`}>
+                  <g transform={`translate(${Math.round(labelX) - 24}, ${Math.round(labelY) + 6})`}>
                     <rect
-                      x={-3}
-                      y={-1}
-                      width={88}
-                      height={15}
-                      rx={3}
+                      x={0}
+                      y={0}
+                      width={72}
+                      height={14}
+                      rx={2}
                       fill="#FFFFFF"
-                      stroke="#FECACA"
+                      stroke="#FCA5A5"
                       strokeWidth={1}
                     />
                     <text
-                      x={2}
+                      x={4}
                       y={10}
-                      fontSize="10"
+                      fontSize="9"
                       fontWeight="600"
                       fill="#DC2626"
                       fontFamily="var(--font-mono)"
                     >
                       IRQ_F2P[0]
                     </text>
-                    <rect x={71} y={2} width={10} height={9} rx={1.5} fill="#EF4444" />
+                    <rect x={60} y={3} width={8} height={8} rx={1} fill="#EF4444" />
                   </g>
                 )}
               </g>
             );
           })}
 
+          {/* Multi-drop interconnect junction dots */}
+          {junctions.map((j) => {
+            const isSel = selectedEdgeId ? j.edgeIds.includes(selectedEdgeId) : false;
+            return (
+              <circle
+                key={j.key}
+                cx={j.x}
+                cy={j.y}
+                r={j.isBus ? 3.5 : 2.8}
+                fill={isSel ? '#0F172A' : j.color}
+                stroke="#F8F9FB"
+                strokeWidth={0.8}
+              />
+            );
+          })}
+
           {pendingWire && mouseWorld && (() => {
-            const dx = Math.max(40, Math.abs(mouseWorld.x - pendingWire.x) * 0.5);
-            const sx = pendingWire.x;
-            const sy = pendingWire.y;
-            const tx = mouseWorld.x;
-            const ty = mouseWorld.y;
+            const sx = Math.round(pendingWire.x);
+            const sy = Math.round(pendingWire.y);
+            const tx = Math.round(mouseWorld.x);
+            const ty = Math.round(mouseWorld.y);
+            const dir = pendingWire.side === 'left' ? -1 : 1;
+            const forward = (dir === 1 && tx >= sx + 24) || (dir === -1 && tx <= sx - 24);
+            const midX = forward ? Math.round((sx + tx) / 2) : sx + dir * 24;
+            const previewD = forward
+              ? `M ${sx} ${sy} L ${midX} ${sy} L ${midX} ${ty} L ${tx} ${ty}`
+              : `M ${sx} ${sy} L ${midX} ${sy} L ${midX} ${ty} L ${tx} ${ty}`;
+            const isBus = isBusSignal(pendingWire.signalType);
             return (
               <path
-                d={`M ${sx} ${sy} C ${sx + dx} ${sy}, ${tx - dx} ${ty}, ${tx} ${ty}`}
+                d={previewD}
                 fill="none"
                 stroke={SIGNAL_COLORS[pendingWire.signalType] || '#2563EB'}
-                strokeWidth={1.75}
+                strokeWidth={isBus ? 2.8 : 1.7}
+                strokeLinejoin="miter"
+                strokeLinecap="square"
                 strokeDasharray="5 4"
               />
             );
@@ -1086,8 +1588,9 @@ export default function SchematicCanvas({
                 )}
               </div>
 
-              {/* Ports */}
+              {/* Ports (strictly left = input, right = output) */}
               {node.pins.map((pin) => {
+                const side = getPinSide(pin);
                 const pos = getPortPosition(node, pin);
                 const relX = pos.x - node.x;
                 const relY = pos.y - node.y;
@@ -1099,7 +1602,7 @@ export default function SchematicCanvas({
                   <div
                     key={pin.id}
                     onClick={(e) => handlePortClick(e, node, pin)}
-                    title={`${pin.label} (${pin.direction}, ${pin.signalType})`}
+                    title={`${pin.label} (${side === 'left' ? 'input / left' : 'output / right'}, ${pin.signalType})`}
                     style={{
                       position: 'absolute',
                       left: relX - 5,
@@ -1111,10 +1614,10 @@ export default function SchematicCanvas({
                     }}
                     className="rounded-xs border-[1.75px] cursor-crosshair hover:scale-125 transition-transform z-10"
                   >
-                    {/* Port label positioned slightly above centerline so horizontal wires never clip */}
-                    {pin.side === 'left' && (
+                    {/* Port label positioned slightly above centerline so wires never clip */}
+                    {side === 'left' && (
                       <span
-                        className={`absolute right-3 -top-3.5 px-0.5 rounded-xs bg-[#F8F9FB]/80 text-[9.5px] font-mono whitespace-nowrap pointer-events-none max-w-[96px] truncate leading-none ${
+                        className={`absolute right-3 -top-3.5 px-0.5 rounded-xs bg-[#F8F9FB]/90 text-[9.5px] font-mono whitespace-nowrap pointer-events-none max-w-[116px] truncate leading-none ${
                           pin.signalType === 'analog_lvds'
                             ? 'text-slate-800 font-semibold'
                             : 'text-slate-600'
@@ -1123,8 +1626,8 @@ export default function SchematicCanvas({
                         {pin.label}
                       </span>
                     )}
-                    {pin.side === 'right' && pin.label !== 'm_axis' && pin.label !== 'm_axi' && (
-                      <span className="absolute left-3 -top-3.5 px-0.5 rounded-xs bg-[#F8F9FB]/80 text-[9.5px] font-mono text-slate-600 whitespace-nowrap pointer-events-none leading-none">
+                    {side === 'right' && pin.label !== 'm_axis' && pin.label !== 'm_axi' && (
+                      <span className="absolute left-3 -top-3.5 px-0.5 rounded-xs bg-[#F8F9FB]/90 text-[9.5px] font-mono text-slate-600 whitespace-nowrap pointer-events-none max-w-[96px] truncate leading-none">
                         {pin.label}
                       </span>
                     )}
@@ -1138,10 +1641,22 @@ export default function SchematicCanvas({
 
       {/* Bottom-Left Minimap + Zoom Controls */}
       <div className="absolute bottom-3 left-3 z-20 flex flex-col gap-1.5">
-        <div className="w-[144px] h-[92px] bg-white/95 border border-slate-200 rounded-md p-1.5 shadow-xs pointer-events-none">
-          <svg viewBox="0 0 860 540" className="w-full h-full bg-[#F8F9FB] rounded-xs">
-            {renderedEdges.map(({ edge, d, color }) => (
-              <path key={edge.id} d={d} fill="none" stroke={color} strokeWidth={4} opacity={0.7} />
+        <div className="w-[152px] h-[88px] bg-white/95 border border-slate-200 rounded-md p-1.5 shadow-xs pointer-events-none">
+          <svg
+            viewBox={minimapViewBox}
+            preserveAspectRatio="xMidYMid meet"
+            className="w-full h-full bg-[#F8F9FB] rounded-xs"
+          >
+            {renderedEdges.map(({ edge, d, color, isBus }) => (
+              <path
+                key={edge.id}
+                d={d}
+                fill="none"
+                stroke={color}
+                strokeWidth={isBus ? 7 : 4.5}
+                strokeLinejoin="miter"
+                opacity={0.8}
+              />
             ))}
             {nodes.map((n) => (
               <rect
@@ -1150,10 +1665,10 @@ export default function SchematicCanvas({
                 y={n.y}
                 width={n.width || NODE_WIDTH}
                 height={getNodeHeight(n)}
-                rx={8}
+                rx={10}
                 fill={HEADER_TONE_STYLES[n.headerTone]?.headerBg || '#BFDBFE'}
                 stroke={HEADER_TONE_STYLES[n.headerTone]?.border || '#3B82F6'}
-                strokeWidth={4}
+                strokeWidth={5}
               />
             ))}
           </svg>
@@ -1163,17 +1678,20 @@ export default function SchematicCanvas({
           <button
             type="button"
             title="Zoom Out (or scroll down)"
-            onClick={() => setZoom((z) => Math.max(0.35, Number((z - 0.1).toFixed(2))))}
+            onClick={() => {
+              userAdjustedViewRef.current = true;
+              setZoom((z) => Math.max(0.35, Number((z - 0.1).toFixed(2))));
+            }}
             className="px-2 py-1 text-slate-700 hover:bg-slate-100 border-r border-slate-200"
           >
             <Subtract16Regular />
           </button>
           <button
             type="button"
-            title="Reset Zoom"
+            title="Fit schematic to canvas"
             onClick={() => {
-              setZoom(1);
-              setPan({ x: 32, y: 36 });
+              userAdjustedViewRef.current = false;
+              fitToCanvas(liveNodesRef.current);
             }}
             className="px-2.5 py-1 text-[11px] font-mono font-medium text-slate-700 hover:bg-slate-100 tabular-nums"
           >
@@ -1182,10 +1700,25 @@ export default function SchematicCanvas({
           <button
             type="button"
             title="Zoom In (or scroll up)"
-            onClick={() => setZoom((z) => Math.min(2.2, Number((z + 0.1).toFixed(2))))}
+            onClick={() => {
+              userAdjustedViewRef.current = true;
+              setZoom((z) => Math.min(2.2, Number((z + 0.1).toFixed(2))));
+            }}
             className="px-2 py-1 text-slate-700 hover:bg-slate-100 border-l border-slate-200"
           >
             <Add16Regular />
+          </button>
+          <button
+            type="button"
+            title="Fit all blocks to canvas"
+            onClick={() => {
+              userAdjustedViewRef.current = false;
+              fitToCanvas(liveNodesRef.current);
+            }}
+            className="px-2 py-1 text-slate-700 hover:bg-slate-100 border-l border-slate-200 inline-flex items-center gap-1 text-[11px] font-medium"
+          >
+            <FullScreenMaximize16Regular />
+            <span>Fit</span>
           </button>
         </div>
       </div>

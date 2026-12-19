@@ -4,6 +4,10 @@
   :root {
     --font-sans: "Plus Jakarta Sans", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
     --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, monospace;
+    --fluent-yellow-soft: #ead971;
+    --fluent-yellow-mid: #e3d46c;
+    --fluent-yellow-gold: #cfb904;
+    --fluent-yellow-ink: #2a2504;
   }
 
   html,
@@ -39,7 +43,7 @@
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #94a3b8;
+  background: #b8a304;
 }
 
 .tabular-nums {

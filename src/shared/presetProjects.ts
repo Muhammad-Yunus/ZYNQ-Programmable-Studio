@@ -1,5 +1,6 @@
 import { getBlockLibraryItem } from './blockTemplates';
 import { buildDefaultPinsForNode } from './ioPinSpecs';
+import { autoArrangeSchematicNodes } from './schematicLayout';
 import type { HeaderGroup, PinMapping, ProjectStatus, SchematicEdge, SchematicNode } from './types';
 
 export interface PresetPinDef {
@@ -105,9 +106,11 @@ function definePreset(
   spec: Omit<PresetProjectSpec, 'pins'> & { pinOverrides?: Record<string, PresetPinDef[]> }
 ): PresetProjectSpec {
   const { pinOverrides, ...rest } = spec;
+  const arrangedNodes = autoArrangeSchematicNodes(spec.nodes, spec.edges);
   return {
     ...rest,
-    pins: buildPresetPins(spec.nodes, pinOverrides ?? {}),
+    nodes: arrangedNodes,
+    pins: buildPresetPins(arrangedNodes, pinOverrides ?? {}),
   };
 }
 

@@ -4,7 +4,7 @@
 
 **Visual FPGA Hardware & FreeRTOS Firmware IDE for Xilinx Zynq-7010 (`EBAZ4205`)**
 
-Design PL bitstreams, wire AXI-Stream/MM & FreeRTOS PS tasks with smooth Bezier schematics, inspect interactive EBAZ4205 pinouts, synthesize Verilog + Vivado TCL/XDC, compile FreeRTOS ELF binaries via Vitis XSCT, program targets through Xilinx JTAG Debug Probes (`hw_server`), and debug live USB-UART output via the built-in Web Serial Client.
+Design PL bitstreams, wire AXI-Stream/MM & FreeRTOS PS tasks with Vivado-style orthogonal schematics, inspect interactive EBAZ4205 pinouts, synthesize Verilog + Vivado TCL/XDC, compile FreeRTOS ELF binaries via Vitis XSCT, program targets through Xilinx JTAG Debug Probes (`hw_server`), and debug live USB-UART output via the built-in Web Serial Client.
 
 [![Target Board](https://img.shields.io/badge/Target-EBAZ4205%20(XC7Z010--CLG400)-0F6CBD?style=for-the-badge&logo=amd&logoColor=white)](src/shared/ebaz4205Pins.ts)
 [![RTOS](https://img.shields.io/badge/PS%20Firmware-FreeRTOS%20v10.4.3-107C10?style=for-the-badge)](server/toolchain/codeGenerator.ts)
@@ -23,7 +23,7 @@ Design PL bitstreams, wire AXI-Stream/MM & FreeRTOS PS tasks with smooth Bezier 
 
 - **57 PL & PS Building Blocks** — `45 PL` FPGA fabric blocks (Verilog RTL + Xilinx Catalog IPs for DSP, SDR DDC/DUC, ADC/DAC, Audio I2S/TDM, HDMI/DVI, EMIO Ethernet, PWM, DMA) and `12 PS` FreeRTOS ARM Cortex-A9 modules (`ps7_cortexa9`, NEON FFT, CMA DMA heaps, lwIP UDP/TCP, FatFs SD, Telemetry).
 - **20 Pre-Built EBAZ4205 Preset Projects** — Ready-to-open workflows spanning HF SDR Receivers, Audio Mixers, Sobel Edge Vision, Dual-ADC Capture, Motor PWM, and Networked Telemetry.
-- **Zoomable Schematic & Interactive EBAZ4205 Pinout** — Smooth mouse-wheel zoom/pan Bezier canvas, full `.bit`/`.hwh` import with binary sync validation (`0xAA995566`), and real PCB photo with zoom-safe SVG leader lines mapping `DATA1`, `DATA2`, `DATA3`, `EMIO GMII`, `SD Card`, `LEDs`, `FAN`, `RTC DS1307`, and `JTAG`.
+- **Zoomable Schematic & Interactive EBAZ4205 Pinout** — Smooth mouse-wheel zoom/pan Vivado-style orthogonal interconnect canvas (left inputs, right outputs, bus/scalar widths, multi-drop junction dots), full `.bit`/`.hwh` import with binary sync validation (`0xAA995566`), and compact real PCB photo with zoom-safe SVG leader lines mapping `DATA1`, `DATA2`, `DATA3`, `EMIO GMII`, `SD Card`, `LEDs`, `FAN`, `RTC DS1307`, and `JTAG`.
 - **Full Vivado & Vitis Codegen** — Generates synthesizable Verilog (`rtl/*.v`), Vivado Block Design (`design_1.tcl` with `synth_1`/`impl_1` completion guards), physical constraints (`ebaz4205.xdc`), self-contained FreeRTOS C (`src/*.c`), Vitis XSCT build (`vitis_build.tcl`), Vivado Hardware Manager JTAG script (`program_pl_jtag.tcl`), Vitis XSCT JTAG deploy (`flash_jtag.tcl`), and `Makefile`.
 - **Xilinx JTAG Debug Probe Pipeline (`hw_server`)** — Live **Scan JTAG Probes**, **Program PL (JTAG)** (`program_hw_devices` for `xc7z010` / `xsct fpga -file` fallback), and **Deploy & Run (JTAG)** (`rst -system` → `fpga -file` → `ps7_init` / `ps7_post_config` → `rst -processor` → `dow ebaz_freertos.elf` → `con` → `disconnect`).
 - **Built-in Web Serial Client (`UART1`)** — Connect directly from Chrome/Edge to EBAZ4205 `ps7_uart_1` (`115200 8N1` or custom baud rates) with USB VID:PID detection, `DTR`/`RTS` controls, ASCII/HEX RX toggle, timestamps, TX history, raw HEX TX, and `.log` download.
@@ -33,15 +33,30 @@ Design PL bitstreams, wire AXI-Stream/MM & FreeRTOS PS tasks with smooth Bezier 
 
 ## Screenshots
 
-### Main Workspace — Node Graph, EBAZ4205 Pinout Overlay & Live Build Log
-> Smooth Bezier interconnect schematic (`sdr_hf_ddc_receiver.hwh`) paired with zoom-synchronized EBAZ4205 PCB pin mapping and live Build & Flash log.
+### Main Workspace — Orthogonal Interconnect Schematic & EBAZ4205 Board Pinout
+> Vivado-style 90° orthogonal interconnect schematic (`adc_fft_accel.hwh`) paired with the compact interactive EBAZ4205 PCB pinout diagram, live active pin list, and dockable Build & Flash Log.
 
 ![ZYNQ Programmable Studio Main Workspace](docs/studio-main.png)
 
-### Code Generation & Workspace Explorer (`rtl/*.v`, `src/*.c`, `src/drivers/*`, `design_1.tcl`, `ebaz4205.xdc`, `vitis_build.tcl`, `program_pl_jtag.tcl`, `flash_jtag.tcl`)
-> Split view featuring live generated FreeRTOS C firmware, per-block PL Verilog & Vitis C drivers, Vivado TCL block designs, XDC constraints, and Xilinx JTAG scripts.
+### Code Generation & Workspace Explorer
+> Split view featuring live generated FreeRTOS C firmware (`src/adc_fft_accel.c`), per-block PL Verilog & Vitis C drivers, Vivado TCL block designs, XDC constraints, and Xilinx JTAG scripts.
 
 ![ZYNQ Programmable Studio Code & RTL View](docs/studio-code-view.png)
+
+### Node Properties & Multi-Pin Physical Pinout (`ADC_Capture_IP`)
+> Configure block parameters, edit multiple left-side input / right-side output ports, inspect per-block Verilog / Vitis C drivers, and map real multi-pin hardware interfaces (e.g., 14-pin AD9226 `D[11:0] + CLK + OTR`) across `DATA1` / `DATA2` / `DATA3`.
+
+![ZYNQ Programmable Studio Node Properties & Pinout](docs/studio-node-properties.png)
+
+### Target Board, JTAG Probe & Host Toolchain Settings
+> Configure Xilinx `hw_server` JTAG URL, UART serial console hint, Real/Mock execution mode, scan JTAG probes, verify local CLI binaries (`vivado`, `vitis`, `xsct`, `hw_server`, `bootgen`, `arm-none-eabi-gcc`), and review recent build runs.
+
+![ZYNQ Programmable Studio Target & Flash Settings](docs/studio-target-settings.png)
+
+### Workspaces Dashboard & 20 Preset Blueprints
+> Browse, filter, duplicate, and launch 20 pre-built EBAZ4205 Zynq-7010 hardware + FreeRTOS projects from the unified workspace dashboard.
+
+![ZYNQ Programmable Studio Workspaces Dashboard](docs/studio-workspaces.png)
 
 ---
 
@@ -77,11 +92,11 @@ zynq-programmable-studio/
 │   │   ├── BoardPinoutPanel.tsx    # Zoom-safe EBAZ4205 PCB pin mapping overlay
 │   │   ├── CodePanel.tsx           # Workspace explorer & source viewer (RTL, C, TCL, XDC, JTAG scripts)
 │   │   ├── PropertiesPanel.tsx     # Node register/clock/DMA parameter inspector
-│   │   ├── SchematicCanvas.tsx     # Mouse-wheel zoomable Cubic Bezier node graph editor + Auto-Layout
+│   │   ├── SchematicCanvas.tsx     # Mouse-wheel zoomable Vivado-style orthogonal node graph editor + Auto-Layout
 │   │   ├── SerialClientView.tsx    # Web Serial API USB-UART live console (ASCII/HEX, DTR/RTS, TX/RX)
 │   │   ├── StudioShell.tsx         # IDE shell, top JTAG/SDK actions, left rail & live status bar
 │   │   ├── TargetSettingsPanel.tsx # hw_server URL, Scan JTAG Probes, Real/Mock toggle & Toolchain Detection
-│   │   └── TerminalPanel.tsx       # Output, Build & Flash Log (Export .log), Serial Client, AXI Address Map & DSP Preview
+│   │   └── TerminalPanel.tsx       # Output, Build & Flash Log (Export .log), Serial Client, AXI Address Map & live Waveform/FFT
 │   ├── pages/
 │   │   ├── ProjectDashboard.tsx    # Project launcher & 20-preset gallery
 │   │   └── StudioEditor.tsx        # Split/Graph/Code workspace orchestrator

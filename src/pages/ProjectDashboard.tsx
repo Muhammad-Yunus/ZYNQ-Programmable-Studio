@@ -46,7 +46,7 @@ function formatRelativeTime(iso: string | null | undefined): string {
 
 const STATUS_META: Record<ProjectStatus, { label: string; colorClass: string }> = {
   deployed: { label: 'Deployed', colorClass: 'text-emerald-700' },
-  bitstream_ready: { label: 'Bitstream Ready', colorClass: 'text-blue-700' },
+  bitstream_ready: { label: 'Bitstream Ready', colorClass: 'text-[#645905]' },
   draft: { label: 'Draft', colorClass: 'text-slate-600' },
 };
 
@@ -210,8 +210,8 @@ export default function ProjectDashboard() {
               onClick={() => setStatusFilter(item.id)}
               className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-[12px] transition-colors ${
                 statusFilter === item.id
-                  ? 'bg-blue-50 text-blue-700 font-semibold border border-blue-200'
-                  : 'text-slate-700 hover:bg-slate-100 border border-transparent'
+                  ? 'bg-[#F6EEB8] text-[#353004] font-semibold border border-[#CFB904]'
+                  : 'text-slate-700 hover:bg-[#FAF5D4] border border-transparent'
               }`}
             >
               <span>{item.label}</span>
@@ -229,7 +229,7 @@ export default function ProjectDashboard() {
           <button
             type="button"
             onClick={() => openNewWithTemplate('empty')}
-            className="w-full text-left px-2.5 py-1.5 bg-white border border-slate-200 rounded-md text-[11.5px] font-medium text-slate-800 hover:border-blue-300 hover:bg-blue-50/40 transition-colors"
+            className="w-full text-left px-2.5 py-1.5 bg-white border border-slate-200 rounded-md text-[11.5px] font-medium text-slate-800 hover:border-[#CFB904] hover:bg-[#FAF5D4] transition-colors"
           >
             + Empty EBAZ4205
           </button>
@@ -238,7 +238,7 @@ export default function ProjectDashboard() {
               key={preset.key}
               type="button"
               onClick={() => openNewWithTemplate(preset.key)}
-              className="w-full text-left px-2.5 py-1.5 bg-white border border-slate-200 rounded-md text-[11.5px] font-medium text-slate-800 hover:border-blue-300 hover:bg-blue-50/40 transition-colors truncate"
+              className="w-full text-left px-2.5 py-1.5 bg-white border border-slate-200 rounded-md text-[11.5px] font-medium text-slate-800 hover:border-[#CFB904] hover:bg-[#FAF5D4] transition-colors truncate"
               title={preset.title}
             >
               + {preset.name}
@@ -252,7 +252,7 @@ export default function ProjectDashboard() {
   return (
     <StudioShell
       allProjects={projects}
-      activeProject={projects[0] || null}
+      activeProject={null}
       activeRail="projects"
       onSelectRail={handleSelectRail}
       projectMenuOpen={projectMenuOpen}
@@ -266,7 +266,7 @@ export default function ProjectDashboard() {
           appearance="primary"
           icon={<Add20Regular />}
           onClick={() => openNewWithTemplate('adc_fft')}
-          style={{ backgroundColor: '#0F172A', borderColor: '#0F172A' }}
+          style={{ backgroundColor: '#1F1B06', color: '#FAF5D4', borderColor: '#1F1B06' }}
         >
           <span className="whitespace-nowrap">New Project</span>
         </Button>
@@ -278,7 +278,7 @@ export default function ProjectDashboard() {
         <section className="bg-white border border-slate-200 rounded-lg p-3.5 grid grid-cols-1 md:grid-cols-3 gap-4 divide-y md:divide-y-0 md:divide-x divide-slate-200">
           <div className="flex items-center justify-between pr-0 md:pr-4">
             <div className="flex items-center gap-3">
-              <div className="w-8 h-8 rounded-md bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
+              <div className="w-8 h-8 rounded-md bg-[#F6EEB8] border border-[#E3D46C] text-[#494107] flex items-center justify-center shrink-0">
                 <Wrench20Regular />
               </div>
               <div>
@@ -293,7 +293,7 @@ export default function ProjectDashboard() {
             <button
               type="button"
               onClick={handleToggleToolchain}
-              className="text-[11.5px] font-medium text-blue-600 hover:text-blue-700 whitespace-nowrap"
+              className="text-[11.5px] font-semibold text-[#645905] hover:text-[#353004] whitespace-nowrap"
             >
               {runnerMode === 'mock' ? 'Switch to Real' : 'Switch to Mock'}
             </button>
@@ -389,7 +389,7 @@ export default function ProjectDashboard() {
                       <div className="flex items-start justify-between gap-2">
                         <h2
                           onClick={() => navigate(`/projects/${project.id}`)}
-                          className="text-[15px] font-semibold text-slate-900 hover:text-blue-600 cursor-pointer truncate"
+                          className="text-[15px] font-semibold text-slate-900 hover:text-[#645905] cursor-pointer truncate"
                         >
                           {project.name}
                         </h2>
@@ -431,7 +431,7 @@ export default function ProjectDashboard() {
                           size="small"
                           icon={<FolderOpen20Regular />}
                           onClick={() => navigate(`/projects/${project.id}`)}
-                          style={{ backgroundColor: '#2563EB' }}
+                          style={{ backgroundColor: '#CFB904', color: '#1F1B06', borderColor: '#B8A304' }}
                         >
                           Open Studio
                         </Button>

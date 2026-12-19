@@ -216,7 +216,7 @@ export const BLOCK_LIBRARY: BlockLibraryItem[] = [
     defaultPins: [
       { id: 'vp_vn', label: 'VP/VN', side: 'left', direction: 'in', signalType: 'analog_lvds' },
       { id: 'm_axis', label: 'm_axis', side: 'right', direction: 'out', signalType: 'axi_stream' },
-      { id: 'alarm', label: 'irq', side: 'bottom', direction: 'out', signalType: 'irq' },
+      { id: 'alarm', label: 'irq', side: 'right', direction: 'out', signalType: 'irq' },
     ],
   },
   {
@@ -289,7 +289,7 @@ export const BLOCK_LIBRARY: BlockLibraryItem[] = [
     defaultPins: [
       { id: 's_axis', label: 's_axis', side: 'left', direction: 'in', signalType: 'axi_stream' },
       { id: 'm_axis', label: 'm_axis', side: 'right', direction: 'out', signalType: 'axi_stream' },
-      { id: 'event_irq', label: 'irq', side: 'bottom', direction: 'out', signalType: 'irq' },
+      { id: 'event_irq', label: 'irq', side: 'right', direction: 'out', signalType: 'irq' },
     ],
   },
   {
@@ -392,7 +392,7 @@ export const BLOCK_LIBRARY: BlockLibraryItem[] = [
     defaultConfig: { fftSize: 4096, dmaHeap: '0x08000000', bufferSize: '4096' },
     defaultPins: [
       { id: 'in_data', label: 'in', side: 'left', direction: 'in', signalType: 'axi_mm' },
-      { id: 'irq_in', label: 'irq', side: 'bottom', direction: 'in', signalType: 'irq' },
+      { id: 'irq_in', label: 'irq', side: 'left', direction: 'in', signalType: 'irq' },
       { id: 'out_mag', label: 'mag', side: 'right', direction: 'out', signalType: 'axi_mm' },
     ],
   },
@@ -706,7 +706,7 @@ export const BLOCK_LIBRARY: BlockLibraryItem[] = [
     defaultPins: [
       { id: 's_axis_s2mm', label: 's2mm', side: 'left', direction: 'in', signalType: 'axi_stream' },
       { id: 'm_axis_mm2s', label: 'mm2s', side: 'right', direction: 'out', signalType: 'axi_stream' },
-      { id: 'irq_out', label: 'irq', side: 'bottom', direction: 'out', signalType: 'irq' },
+      { id: 'irq_out', label: 'irq', side: 'right', direction: 'out', signalType: 'irq' },
     ],
   },
   {
@@ -864,7 +864,7 @@ export const BLOCK_LIBRARY: BlockLibraryItem[] = [
     defaultPins: [
       { id: 'clk', label: 'clk', side: 'left', direction: 'in', signalType: 'clock' },
       { id: 'iic_io', label: 'scl/sda', side: 'right', direction: 'inout', signalType: 'gpio' },
-      { id: 'iic_irq', label: 'irq', side: 'bottom', direction: 'out', signalType: 'irq' },
+      { id: 'iic_irq', label: 'irq', side: 'right', direction: 'out', signalType: 'irq' },
     ],
   },
   {
@@ -1008,7 +1008,7 @@ export const BLOCK_LIBRARY: BlockLibraryItem[] = [
     defaultPins: [
       { id: 's_axis_s2mm', label: 's2mm', side: 'left', direction: 'in', signalType: 'axi_stream' },
       { id: 'm_axi_s2mm', label: 'm_axi', side: 'right', direction: 'out', signalType: 'axi_mm' },
-      { id: 's2mm_introut', label: 'irq', side: 'bottom', direction: 'out', signalType: 'irq' },
+      { id: 's2mm_introut', label: 'irq', side: 'right', direction: 'out', signalType: 'irq' },
     ],
   },
   {
@@ -1081,7 +1081,7 @@ export const BLOCK_LIBRARY: BlockLibraryItem[] = [
     defaultPins: [
       { id: 's_axis', label: 's_axis', side: 'left', direction: 'in', signalType: 'axi_stream' },
       { id: 'm_axis', label: 'm_axis', side: 'right', direction: 'out', signalType: 'axi_stream' },
-      { id: 'ap_irq', label: 'irq', side: 'bottom', direction: 'out', signalType: 'irq' },
+      { id: 'ap_irq', label: 'irq', side: 'right', direction: 'out', signalType: 'irq' },
     ],
   },
 ];

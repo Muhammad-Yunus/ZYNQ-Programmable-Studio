@@ -368,7 +368,7 @@ export default function TargetSettingsPanel({
                         ? 'text-emerald-700'
                         : b.status === 'failed'
                         ? 'text-red-600'
-                        : 'text-blue-600'
+                        : 'text-[#645905]'
                     }`}
                   >
                     {b.status}

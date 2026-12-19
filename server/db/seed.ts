@@ -4,6 +4,11 @@ import { buildRuns, pinMappings, projectGraphs, projects } from './schema';
 import { getBlockLibraryItem, getNodeDomain } from '../../src/shared/blockTemplates';
 import { getExternalPinSpec } from '../../src/shared/ioPinSpecs';
 import { PRESET_PROJECTS, getPresetByKey } from '../../src/shared/presetProjects';
+import {
+  autoArrangeSchematicNodes,
+  hasCrampedOrOverlappingNodes,
+  normalizeNodePinSides,
+} from '../../src/shared/schematicLayout';
 import type { SchematicEdge, SchematicNode } from '../../src/shared/types';
 
 export function buildTemplateGraph(template: string): {
@@ -107,6 +112,42 @@ export async function seedDatabaseIfEmpty() {
   const existingProjects = db.select().from(projects).all();
   const existingByName = new Set(existingProjects.map((p) => p.name));
 
+  // Replace legacy seeded fake hardware-connected logs in existing databases
+  const existingRuns = db.select().from(buildRuns).all();
+  for (const run of existingRuns) {
+    if (
+      run.logsText &&
+      (run.logsText.includes('... Connected.') ||
+        run.logsText.includes('Cortex-A9 Core 0... Running.')) &&
+      !run.logsText.includes('[MOCK JTAG]') &&
+      !run.logsText.includes('[SEEDED PRESET]')
+    ) {
+      db.update(buildRuns)
+        .set({
+          logsText: [
+            `[SEEDED PRESET] Historical demo build entry cleared (no physical EBAZ4205 was connected).`,
+            `[INFO] Connect EBAZ4205 USB-UART via 'Serial Client' for real device logs, or run 'Build (C/C++ SDK)'.`,
+          ].join('\n'),
+        })
+        .where(eq(buildRuns.id, run.id))
+        .run();
+    } else if (
+      run.logsText &&
+      run.logsText.includes('[Vivado 2023.2] Part: xc7z010clg400-1') &&
+      run.logsText.includes('WNS = +1.842 ns') &&
+      !run.logsText.includes('[HOST PC]')
+    ) {
+      db.update(buildRuns)
+        .set({
+          logsText: [
+            `[SEEDED PRESET] Project initialized (no host Vivado synthesis run executed yet).`,
+          ].join('\n'),
+        })
+        .where(eq(buildRuns.id, run.id))
+        .run();
+    }
+  }
+
   // Normalize domain / vlnv on any existing project graphs and upgrade old cramped adc_fft_accel layout
   const adcPreset = getPresetByKey('adc_fft');
   const adcProjectRow = existingProjects.find((p) => p.name === 'adc_fft_accel');
@@ -185,6 +226,13 @@ export async function seedDatabaseIfEmpty() {
             nodeChanged = true;
           }
         }
+        if (Array.isArray(nextPins)) {
+          const alignedPins = normalizeNodePinSides(nextPins);
+          if (alignedPins.some((p, i) => p.side !== nextPins[i]?.side)) {
+            nextPins = alignedPins;
+            nodeChanged = true;
+          }
+        }
         if (nextSubtitle !== n.subtitle) nodeChanged = true;
 
         if (nodeChanged) {
@@ -193,6 +241,11 @@ export async function seedDatabaseIfEmpty() {
         }
         return n;
       });
+      if (hasCrampedOrOverlappingNodes(normalized, 40)) {
+        const edges: SchematicEdge[] = JSON.parse(g.edgesJson || '[]');
+        normalized = autoArrangeSchematicNodes(normalized, edges);
+        changed = true;
+      }
       if (adcProjectRow && g.projectId === adcProjectRow.id) {
         const hasOldCramped = normalized.some(
           (n) => n.id === 'adc_capture_ip' && n.x === 112 && n.y === 256
@@ -337,12 +390,8 @@ export async function seedDatabaseIfEmpty() {
           durationMs: 3840 + idx * 120,
           createdAt: stamp,
           logsText: [
-            `[HOST PC] Target: EBAZ4205 (XC7Z010) • Operating System: FreeRTOS v10.4.3`,
-            `[Vivado PL] Synthesized ${plNodes.length} PL bitstream IP cells: ${plNodes.map((n) => n.instanceName).join(', ')}`,
-            `[Vitis PS] Compiled ${psNodes.length} PS FreeRTOS modules (0 PL LUTs): ${psNodes.map((n) => n.instanceName).join(', ') || 'FreeRTOS Kernel'}`,
-            `[1/3] arm-none-eabi-gcc -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard -O3 -c ${preset.name}.c -o build/${preset.name}.o`,
-            `[2/3] Connecting to EBAZ4205 via SSH (${preset.sshHost}) and UART (${preset.uartPort})... Connected.`,
-            `[3/3] Flashing ${preset.name}.bit -> FPGA Manager + ebaz_freertos.elf -> Cortex-A9 Core 0... Running.`,
+            `[SEEDED PRESET] Project '${preset.name}' initialized (${plNodes.length} PL IP blocks, ${psNodes.length} PS FreeRTOS modules).`,
+            `[INFO] No physical EBAZ4205 hardware connected yet. Run 'Build (C/C++ SDK)' or connect USB-UART in 'Serial Client' for live output.`,
           ].join('\n'),
         })
         .run();
@@ -356,10 +405,8 @@ export async function seedDatabaseIfEmpty() {
           durationMs: 16200 + idx * 150,
           createdAt: stamp,
           logsText: [
-            `[Vivado 2023.2] Part: xc7z010clg400-1 (EBAZ4205)`,
-            `[Vivado PL] Implemented ${plNodes.length} PL bitstream IP cells (${psNodes.length} PS software modules excluded from PL synth)`,
-            `[Timing 38-91] WNS = +1.842 ns | TNS = 0.000 ns (All timing constraints met)`,
-            `[Vivado 12-1818] write_bitstream completed -> build/${preset.name}.bit`,
+            `[SEEDED PRESET] Project '${preset.name}' initialized (${plNodes.length} PL IP blocks, ${psNodes.length} PS FreeRTOS modules).`,
+            `[INFO] No host Vivado synthesis run executed yet.`,
           ].join('\n'),
         })
         .run();

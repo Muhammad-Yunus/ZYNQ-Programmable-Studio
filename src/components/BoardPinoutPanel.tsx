@@ -33,8 +33,8 @@ interface BoardPinoutPanelProps {
   onSavePins: (nextPins: PinMapping[]) => Promise<void>;
 }
 
-const STAGE_W = 1000;
-const STAGE_H = 660;
+const STAGE_W = 860;
+const STAGE_H = 526;
 
 const JTAG_ROWS = [
   ['NC', 'GND'],
@@ -225,18 +225,18 @@ export default function BoardPinoutPanel({
   }, [pins]);
 
   const cardClass = (hasActive = false) =>
-    `bg-white/95 rounded-[4px] border overflow-hidden shadow-[0_1px_3px_rgba(15,23,42,0.08)] ${
+    `bg-white/95 rounded-[4px] border overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.08)] ${
       hasActive ? 'border-blue-500' : 'border-slate-300'
     }`;
 
   const cardHeaderClass = (hasActive = false) =>
-    `px-1.5 py-[2px] border-b text-[9px] font-semibold leading-tight flex items-center justify-between ${
+    `px-1.5 py-[1px] border-b text-[8.5px] font-semibold leading-tight flex items-center justify-between ${
       hasActive
         ? 'bg-blue-50 border-blue-200 text-blue-900'
         : 'bg-slate-50 border-slate-200 text-slate-800'
     }`;
 
-  // Canonical 1000x660 stage scaled uniformly so PCB + SVG arrows + HTML overlays ALWAYS stay locked
+  // Canonical compact 860x526 stage scaled uniformly so PCB + SVG arrows + HTML overlays stay locked
   const renderScaledOverlayStage = (scale: number, markerSuffix: string) => {
     const ethActive = EBAZ_ETHERNET_EMIO_PINS.some((p) => activePinMap.has(p.pin));
     const ledActive = EBAZ_LED_PINS.some((p) => activePinMap.has(p.pin));
@@ -246,35 +246,35 @@ export default function BoardPinoutPanel({
     const btnActive = activePinMap.has('MIO20') || activePinMap.has('MIO32');
 
     const anchorDots: Array<[number, number]> = [
-      [354, 180], // RJ45 Ethernet
-      [414, 178], // LEDs
-      [430, 182], // S2/S3
-      [458, 190], // UART 4-pin header
-      [552, 188], // MicroSD slot
-      [632, 180], // FAN J5/J3 sockets
-      [601, 265], // JTAG 2x7 header
-      [556, 344], // RTC DS1307
-      [402, 342], // PL XTAL 50MHz
-      [726, 413], // Molex 6-pin 12V
-      [318, 434], // DATA3 header
-      [463, 434], // DATA2 header
-      [604, 434], // DATA1 header
+      [295, 141], // RJ45 Ethernet
+      [350, 139], // LEDs
+      [365, 143], // S2/S3
+      [391, 150], // UART 4-pin header
+      [478, 149], // MicroSD slot
+      [552, 141], // FAN J5/J3 sockets
+      [523, 220], // JTAG 2x7 header
+      [482, 293], // RTC DS1307
+      [339, 291], // PL XTAL 50MHz
+      [639, 356], // Molex 6-pin 12V
+      [262, 376], // DATA3 header
+      [396, 376], // DATA2 header
+      [526, 376], // DATA1 header
     ];
 
     const leaderPaths = [
-      'M 178 164 L 270 164 L 354 180', // Ethernet GMII -> RJ45
-      'M 242 74 L 242 128 L 414 178', // LEDS -> PCB LEDs
-      'M 340 74 L 340 124 L 430 182', // S2/S3 -> Buttons
-      'M 464 78 L 464 130 L 458 190', // UART -> 4-pin UART header
-      'M 612 124 L 612 138 L 552 188', // SD Card -> MicroSD slot
-      'M 748 96 L 748 128 L 632 180', // FAN Socket -> J5/J3
-      'M 822 192 L 718 192 L 601 265', // JTAG -> Black 2x7 header
-      'M 822 326 L 636 326 L 556 344', // RTC DS1307 -> RTC IC
-      'M 822 428 L 774 428 L 726 413', // 12V Power -> Molex 6-pin
-      'M 178 360 L 292 360 L 402 342', // PL XTAL 50MHz -> N18 pad
-      'M 169 508 L 169 492 L 318 434', // DATA3
-      'M 500 508 L 500 492 L 463 434', // DATA2
-      'M 831 508 L 831 492 L 604 434', // DATA1
+      'M 138 141 L 295 141', // Ethernet GMII -> RJ45
+      'M 193 94 L 193 108 L 350 139', // LEDS -> PCB LEDs
+      'M 292 88 L 292 104 L 365 143', // S2/S3 -> Buttons
+      'M 417 82 L 417 110 L 391 150', // UART -> 4-pin UART header
+      'M 550 98 L 550 112 L 478 149', // SD Card -> MicroSD slot
+      'M 665 92 L 665 104 L 552 141', // FAN Socket -> J5/J3
+      'M 722 198 L 605 198 L 523 220', // JTAG -> Black 2x7 header
+      'M 722 293 L 482 293', // RTC DS1307 -> RTC IC
+      'M 722 356 L 639 356', // 12V Power -> Molex 6-pin
+      'M 138 291 L 339 291', // PL XTAL 50MHz -> N18 pad
+      'M 145 436 L 145 426 L 262 376', // DATA3
+      'M 430 436 L 430 426 L 396 376', // DATA2
+      'M 715 436 L 715 426 L 526 376', // DATA1
     ];
 
     return (
@@ -298,17 +298,17 @@ export default function BoardPinoutPanel({
           }}
           className="bg-[#F8F9FB] select-none overflow-hidden"
         >
-          {/* Perspective EBAZ4205 PCB Photo locked to exact 2433:1370 aspect ratio inside 1000x660 */}
+          {/* Perspective EBAZ4205 PCB Photo locked to exact 2433:1370 aspect ratio inside compact 860x526 stage */}
           <img
             src="/assets/ebaz4205-board.jpg"
             alt="EBAZ4205 Zynq-7010 Board"
             referrerPolicy="no-referrer"
             style={{
               position: 'absolute',
-              left: 195,
-              top: 142,
-              width: 610,
-              height: 344,
+              left: 148,
+              top: 106,
+              width: 564,
+              height: 318,
             }}
             className="object-fill rounded-[4px] border border-slate-200 shadow-xs pointer-events-none z-0"
           />
@@ -366,19 +366,19 @@ export default function BoardPinoutPanel({
             ))}
           </svg>
 
-          {/* 1. LEFT TOP: Ethernet GMII via EMIO (x: 10..178, y: 12..312) */}
-          <div style={{ left: 10, top: 12, width: 168 }} className={`absolute z-20 ${cardClass(ethActive)}`}>
+          {/* 1. LEFT TOP: Ethernet GMII via EMIO (x: 6..138, y: 6..236) */}
+          <div style={{ left: 6, top: 6, width: 132 }} className={`absolute z-20 ${cardClass(ethActive)}`}>
             <div className={cardHeaderClass(ethActive)}>
-              <span>Ethernet GMII (EMIO)</span>
-              <span className="font-mono text-[8px] text-slate-500">PHY</span>
+              <span>Ethernet GMII</span>
+              <span className="font-mono text-[7.5px] text-slate-500">EMIO</span>
             </div>
-            <div className="p-1 space-y-[2px]">
+            <div className="px-1 py-[3px] space-y-[1.5px]">
               {EBAZ_ETHERNET_EMIO_PINS.map((ep) => {
                 const mapped = activePinMap.get(ep.pin);
                 return (
                   <div
                     key={ep.pin}
-                    className="flex items-center justify-between gap-1 text-[8.5px] leading-none"
+                    className="flex items-center justify-between gap-1 text-[8px] leading-none"
                   >
                     <span
                       className={`truncate ${
@@ -395,7 +395,7 @@ export default function BoardPinoutPanel({
                           ? `${ep.pin}: ${mapped.signalName} (${mapped.ioStandard}) — Click to unassign`
                           : `Assign ${ep.pin} (${ep.signal})`
                       }
-                      className={`w-[28px] h-[13px] rounded-[2px] font-mono text-[8px] text-white flex items-center justify-center shrink-0 transition-colors ${
+                      className={`w-[26px] h-[12px] rounded-[2px] font-mono text-[7.5px] text-white flex items-center justify-center shrink-0 transition-colors ${
                         mapped
                           ? 'bg-blue-600 ring-1 ring-blue-800 font-bold'
                           : 'bg-emerald-600 hover:bg-emerald-700'
@@ -409,21 +409,21 @@ export default function BoardPinoutPanel({
             </div>
           </div>
 
-          {/* 2. LEFT LOWER: PL XTAL 50MHz (x: 10..178, y: 332..392) */}
-          <div style={{ left: 10, top: 332, width: 168 }} className={`absolute z-20 ${cardClass(xtalActive)}`}>
+          {/* 2. LEFT LOWER: PL XTAL 50MHz (x: 6..138, y: 268..314) */}
+          <div style={{ left: 6, top: 268, width: 132 }} className={`absolute z-20 ${cardClass(xtalActive)}`}>
             <div className={cardHeaderClass(xtalActive)}>
               <span>PL Oscillator</span>
-              <span className="font-mono text-[8px] text-slate-500">CLK</span>
+              <span className="font-mono text-[7.5px] text-slate-500">CLK</span>
             </div>
             <button
               type="button"
               onClick={() => void togglePin('N18', 'PL_XTAL', 'PL_XTAL_50MHz (Clock)')}
               title="Click to toggle PL_XTAL_50MHz (N18) constraint"
-              className="w-full px-1.5 py-1 flex items-center justify-between text-[9px] hover:bg-blue-50/60 transition-colors"
+              className="w-full px-1.5 py-1 flex items-center justify-between text-[8.5px] hover:bg-blue-50/60 transition-colors"
             >
               <span className="font-medium text-slate-800">PL XTAL 50MHz</span>
               <span
-                className={`px-1.5 py-[1px] rounded-[2px] font-mono text-[8.5px] text-white font-semibold ${
+                className={`px-1 py-[1px] rounded-[2px] font-mono text-[8px] text-white font-semibold ${
                   xtalActive ? 'bg-blue-600' : 'bg-emerald-600'
                 }`}
               >
@@ -432,13 +432,13 @@ export default function BoardPinoutPanel({
             </button>
           </div>
 
-          {/* 3. TOP MARGIN: LEDS (x: 204..280, y: 12..74) */}
-          <div style={{ left: 204, top: 12, width: 76 }} className={`absolute z-20 ${cardClass(ledActive)}`}>
+          {/* 3. TOP MARGIN: LEDS (x: 152..234, y: 40..94) */}
+          <div style={{ left: 152, top: 40, width: 82 }} className={`absolute z-20 ${cardClass(ledActive)}`}>
             <div className={cardHeaderClass(ledActive)}>
               <span>LEDS</span>
-              <span className="font-mono text-[8px] text-slate-500">PL</span>
+              <span className="font-mono text-[7.5px] text-slate-500">PL</span>
             </div>
-            <div className="p-1 space-y-1">
+            <div className="p-1 space-y-[3px]">
               {EBAZ_LED_PINS.map((led) => {
                 const mapped = activePinMap.get(led.pin);
                 const isRed = led.color === 'Red';
@@ -452,11 +452,11 @@ export default function BoardPinoutPanel({
                         ? `${led.pin}: ${mapped.signalName} — Click to unassign`
                         : `Assign LED ${led.color} (${led.pin})`
                     }
-                    className={`w-full h-[15px] rounded-[2px] font-mono text-[8.5px] text-white flex items-center justify-between px-1.5 transition-all ${
+                    className={`w-full h-[14px] rounded-[2px] font-mono text-[8px] text-white flex items-center justify-between px-1.5 transition-all ${
                       isRed ? 'bg-red-600 hover:bg-red-700' : 'bg-emerald-600 hover:bg-emerald-700'
                     } ${mapped ? 'ring-2 ring-blue-600 font-bold' : ''}`}
                   >
-                    <span className="text-[7.5px] opacity-90">{led.color}</span>
+                    <span className="text-[7px] opacity-90">{led.color}</span>
                     <span>{led.pin}</span>
                   </button>
                 );
@@ -464,43 +464,43 @@ export default function BoardPinoutPanel({
             </div>
           </div>
 
-          {/* 4. TOP MARGIN: S2 & S3 Buttons (x: 292..386, y: 12..74) */}
-          <div style={{ left: 292, top: 12, width: 94 }} className={`absolute z-20 ${cardClass(btnActive)}`}>
+          {/* 4. TOP MARGIN: S2 & S3 Buttons (x: 244..340, y: 42..88) */}
+          <div style={{ left: 244, top: 42, width: 96 }} className={`absolute z-20 ${cardClass(btnActive)}`}>
             <div className={cardHeaderClass(btnActive)}>
               <span>Buttons</span>
-              <span className="font-mono text-[8px] text-slate-500">MIO</span>
+              <span className="font-mono text-[7.5px] text-slate-500">MIO</span>
             </div>
             <div className="p-1 grid grid-cols-2 gap-1">
               <button
                 type="button"
                 onClick={() => void togglePin('MIO20', 'SD', 'BTN_S2')}
-                className={`py-1 rounded-[2px] font-mono text-[8px] border transition-colors ${
+                className={`py-[3px] rounded-[2px] font-mono text-[7.5px] border transition-colors ${
                   activePinMap.has('MIO20')
                     ? 'bg-blue-600 text-white border-blue-700 font-bold'
                     : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
                 }`}
               >
-                S2 · M20
+                S2·M20
               </button>
               <button
                 type="button"
                 onClick={() => void togglePin('MIO32', 'SD', 'BTN_S3')}
-                className={`py-1 rounded-[2px] font-mono text-[8px] border transition-colors ${
+                className={`py-[3px] rounded-[2px] font-mono text-[7.5px] border transition-colors ${
                   activePinMap.has('MIO32')
                     ? 'bg-blue-600 text-white border-blue-700 font-bold'
                     : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
                 }`}
               >
-                S3 · M32
+                S3·M32
               </button>
             </div>
           </div>
 
-          {/* 5. TOP MARGIN: UART Console J7 (x: 398..532, y: 12..78) */}
-          <div style={{ left: 398, top: 12, width: 134 }} className={`absolute z-20 ${cardClass(false)}`}>
+          {/* 5. TOP MARGIN: UART Console J7 (x: 350..484, y: 38..82) */}
+          <div style={{ left: 350, top: 38, width: 134 }} className={`absolute z-20 ${cardClass(false)}`}>
             <div className={cardHeaderClass(false)}>
               <span>UART Console (J7)</span>
-              <span className="font-mono text-[8px] text-slate-500">PS</span>
+              <span className="font-mono text-[7.5px] text-slate-500">PS</span>
             </div>
             <div className="p-1 grid grid-cols-4 gap-0.5 text-[7.5px] font-mono text-center">
               <div className="bg-red-50 text-red-700 border border-red-200 rounded-[2px] py-0.5 font-semibold">
@@ -516,13 +516,13 @@ export default function BoardPinoutPanel({
             </div>
           </div>
 
-          {/* 6. TOP MARGIN: SD Card Socket (x: 544..678, y: 8..124) */}
-          <div style={{ left: 544, top: 8, width: 134 }} className={`absolute z-20 ${cardClass(sdActive)}`}>
+          {/* 6. TOP MARGIN: SD Card Socket (x: 494..606, y: 4..98) */}
+          <div style={{ left: 494, top: 4, width: 112 }} className={`absolute z-20 ${cardClass(sdActive)}`}>
             <div className={cardHeaderClass(sdActive)}>
-              <span>SD Card Socket</span>
-              <span className="font-mono text-[8px] text-slate-500">SDIO0</span>
+              <span>SD Card</span>
+              <span className="font-mono text-[7.5px] text-slate-500">SDIO0</span>
             </div>
-            <div className="p-1 space-y-[1.5px]">
+            <div className="px-1 py-[2px] space-y-[1px]">
               {EBAZ_SD_CARD_PINS.map((sd) => {
                 const mapped = activePinMap.get(sd.pin);
                 return (
@@ -530,7 +530,7 @@ export default function BoardPinoutPanel({
                     key={sd.pin}
                     type="button"
                     onClick={() => void togglePin(sd.pin, 'SD', `SD_${sd.signal}`)}
-                    className={`w-full flex justify-between gap-1 text-[8px] leading-tight px-1 rounded-[2px] hover:bg-blue-50 ${
+                    className={`w-full flex justify-between gap-1 text-[7.5px] leading-[1.15] px-1 rounded-[2px] hover:bg-blue-50 ${
                       mapped ? 'bg-blue-600 text-white font-bold' : 'text-slate-700'
                     }`}
                   >
@@ -542,20 +542,20 @@ export default function BoardPinoutPanel({
             </div>
           </div>
 
-          {/* 7. TOP MARGIN: FAN Socket J5/J3 (x: 690..808, y: 12..96) */}
-          <div style={{ left: 690, top: 12, width: 118 }} className={`absolute z-20 ${cardClass(fanActive)}`}>
+          {/* 7. TOP MARGIN: FAN Socket J5/J3 (x: 616..714, y: 28..92) */}
+          <div style={{ left: 616, top: 28, width: 98 }} className={`absolute z-20 ${cardClass(fanActive)}`}>
             <div className={cardHeaderClass(fanActive)}>
               <span>FAN Socket</span>
-              <span className="font-mono text-[8px] text-slate-500">J5/J3</span>
+              <span className="font-mono text-[7.5px] text-slate-500">J5/J3</span>
             </div>
-            <div className="p-1 space-y-[3px] text-[8px]">
+            <div className="p-1 space-y-[2px] text-[7.5px]">
               <div className="grid grid-cols-3 text-center font-semibold text-slate-600 leading-none">
                 <span />
                 <span>J5</span>
                 <span>J3</span>
               </div>
-              <div className="grid grid-cols-3 items-center gap-1">
-                <span className="text-slate-600 text-[7.5px]">SPD</span>
+              <div className="grid grid-cols-3 items-center gap-0.5">
+                <span className="text-slate-600 text-[7px]">SPD</span>
                 {EBAZ_FAN_PINS.slice(0, 2).map((fp) => {
                   const mapped = activePinMap.get(fp.pin);
                   return (
@@ -563,7 +563,7 @@ export default function BoardPinoutPanel({
                       key={fp.pin}
                       type="button"
                       onClick={() => void togglePin(fp.pin, 'DATA3', `FAN_${fp.signal}`)}
-                      className={`h-[14px] rounded-[2px] font-mono text-[8px] text-white flex items-center justify-center ${
+                      className={`h-[13px] rounded-[2px] font-mono text-[7.5px] text-white flex items-center justify-center ${
                         mapped
                           ? 'bg-blue-600 ring-1 ring-blue-800 font-bold'
                           : 'bg-emerald-600 hover:bg-emerald-700'
@@ -574,8 +574,8 @@ export default function BoardPinoutPanel({
                   );
                 })}
               </div>
-              <div className="grid grid-cols-3 items-center gap-1">
-                <span className="text-slate-600 text-[7.5px]">PWM</span>
+              <div className="grid grid-cols-3 items-center gap-0.5">
+                <span className="text-slate-600 text-[7px]">PWM</span>
                 {EBAZ_FAN_PINS.slice(2, 4).map((fp) => {
                   const mapped = activePinMap.get(fp.pin);
                   return (
@@ -583,7 +583,7 @@ export default function BoardPinoutPanel({
                       key={fp.pin}
                       type="button"
                       onClick={() => void togglePin(fp.pin, 'DATA3', `FAN_${fp.signal}`)}
-                      className={`h-[14px] rounded-[2px] font-mono text-[8px] text-white flex items-center justify-center ${
+                      className={`h-[13px] rounded-[2px] font-mono text-[7.5px] text-white flex items-center justify-center ${
                         mapped
                           ? 'bg-blue-600 ring-1 ring-blue-800 font-bold'
                           : 'bg-emerald-600 hover:bg-emerald-700'
@@ -597,13 +597,13 @@ export default function BoardPinoutPanel({
             </div>
           </div>
 
-          {/* 8. RIGHT COLUMN: JTAG 2x7 Header (x: 822..990, y: 120..268) */}
-          <div style={{ left: 822, top: 120, width: 168 }} className={`absolute z-20 ${cardClass(false)}`}>
+          {/* 8. RIGHT COLUMN: JTAG 2x7 Header (x: 722..854, y: 122..250) */}
+          <div style={{ left: 722, top: 122, width: 132 }} className={`absolute z-20 ${cardClass(false)}`}>
             <div className={cardHeaderClass(false)}>
-              <span>JTAG Debug Header</span>
-              <span className="font-mono text-[8px] text-slate-500">2×7</span>
+              <span>JTAG Debug</span>
+              <span className="font-mono text-[7.5px] text-slate-500">2×7</span>
             </div>
-            <div className="p-1.5 space-y-[2.5px] text-[8.5px]">
+            <div className="p-1 space-y-[2px] text-[8px]">
               {JTAG_ROWS.map(([sig, gnd], idx) => (
                 <div key={idx} className="grid grid-cols-2 gap-1 font-mono leading-tight">
                   <span
@@ -625,44 +625,44 @@ export default function BoardPinoutPanel({
             </div>
           </div>
 
-          {/* 9. RIGHT COLUMN: RTC DS1307 (x: 822..990, y: 286..364) */}
-          <div style={{ left: 822, top: 286, width: 168 }} className={`absolute z-20 ${cardClass(false)}`}>
+          {/* 9. RIGHT COLUMN: RTC DS1307 (x: 722..854, y: 266..318) */}
+          <div style={{ left: 722, top: 266, width: 132 }} className={`absolute z-20 ${cardClass(false)}`}>
             <div className={cardHeaderClass(false)}>
               <span>RTC DS1307</span>
-              <span className="font-mono text-[8px] text-slate-500">I2C0</span>
+              <span className="font-mono text-[7.5px] text-slate-500">I2C0</span>
             </div>
-            <div className="p-1.5 space-y-1 text-[8.5px] font-mono">
-              <div className="flex justify-between items-center px-1 py-0.5 rounded-[2px] bg-slate-50 border border-slate-200">
+            <div className="p-1 space-y-[3px] text-[8px] font-mono">
+              <div className="flex justify-between items-center px-1 py-[2px] rounded-[2px] bg-slate-50 border border-slate-200">
                 <span className="text-blue-700 font-semibold">SCL</span>
                 <span className="text-slate-800">MIO26</span>
               </div>
-              <div className="flex justify-between items-center px-1 py-0.5 rounded-[2px] bg-slate-50 border border-slate-200">
+              <div className="flex justify-between items-center px-1 py-[2px] rounded-[2px] bg-slate-50 border border-slate-200">
                 <span className="text-blue-700 font-semibold">SDA</span>
                 <span className="text-slate-800">MIO27</span>
               </div>
             </div>
           </div>
 
-          {/* 10. RIGHT COLUMN: 12V Power Molex 6-Pin (x: 822..990, y: 384..468) */}
-          <div style={{ left: 822, top: 384, width: 168 }} className={`absolute z-20 ${cardClass(false)}`}>
+          {/* 10. RIGHT COLUMN: 12V Power Molex 6-Pin (x: 722..854, y: 332..392) */}
+          <div style={{ left: 722, top: 332, width: 132 }} className={`absolute z-20 ${cardClass(false)}`}>
             <div className={cardHeaderClass(false)}>
               <span>12V Power (Molex)</span>
-              <span className="font-mono text-[8px] text-slate-500">2×3</span>
+              <span className="font-mono text-[7.5px] text-slate-500">2×3</span>
             </div>
-            <div className="p-1.5 grid grid-cols-3 gap-1 text-[8px] font-mono text-center">
-              <div className="rounded-[2px] bg-slate-600 text-white py-1">GND</div>
-              <div className="rounded-[2px] bg-slate-600 text-white py-1">GND</div>
-              <div className="rounded-[2px] bg-slate-600 text-white py-1">GND</div>
-              <div className="rounded-[2px] bg-red-600 text-white py-1 font-semibold">+12V</div>
-              <div className="rounded-[2px] bg-red-600 text-white py-1 font-semibold">+12V</div>
-              <div className="rounded-[2px] bg-red-600 text-white py-1 font-semibold">+12V</div>
+            <div className="p-1 grid grid-cols-3 gap-0.5 text-[7.5px] font-mono text-center">
+              <div className="rounded-[2px] bg-slate-600 text-white py-[3px]">GND</div>
+              <div className="rounded-[2px] bg-slate-600 text-white py-[3px]">GND</div>
+              <div className="rounded-[2px] bg-slate-600 text-white py-[3px]">GND</div>
+              <div className="rounded-[2px] bg-red-600 text-white py-[3px] font-semibold">+12V</div>
+              <div className="rounded-[2px] bg-red-600 text-white py-[3px] font-semibold">+12V</div>
+              <div className="rounded-[2px] bg-red-600 text-white py-[3px] font-semibold">+12V</div>
             </div>
           </div>
 
-          {/* 11. BOTTOM ROW: DATA3, DATA2, DATA1 Interactive Header Overlays (x: 10..990, y: 508..646) */}
+          {/* 11. BOTTOM ROW: DATA3, DATA2, DATA1 Interactive Header Overlays (x: 6..854, y: 436..518) */}
           <div
-            style={{ left: 10, right: 10, top: 508 }}
-            className="absolute grid grid-cols-3 gap-3 z-20"
+            style={{ left: 6, right: 6, top: 436 }}
+            className="absolute grid grid-cols-3 gap-2 z-20"
           >
             {EBAZ_HEADERS.map((hdr) => {
               const hasActive = pins.some((p) => p.headerGroup === hdr.id);
@@ -677,7 +677,7 @@ export default function BoardPinoutPanel({
                     )}
                   </div>
 
-                  <div className="px-1.5 py-1.5 space-y-[3px]">
+                  <div className="px-1 py-1 space-y-[2px]">
                     {/* Top differential pair labels */}
                     <div className="grid grid-cols-10 gap-[2px] text-center font-mono text-[6.5px] text-blue-700/80 leading-none">
                       {hdr.topRow.map((cell, i) => (
@@ -717,7 +717,7 @@ export default function BoardPinoutPanel({
                                     : `${hdr.id} ${cell.pin} (${cell.diffTop || cell.diffBottom || 'GPIO'}) — Click to assign`
                                   : cell.pin
                               }
-                              className={`h-[16px] text-[7.5px] font-mono leading-none flex items-center justify-center rounded-[2px] transition-colors ${bgClass}`}
+                              className={`h-[15px] text-[7px] font-mono leading-none flex items-center justify-center rounded-[2px] transition-colors ${bgClass}`}
                             >
                               {cell.pin}
                             </button>
@@ -742,11 +742,11 @@ export default function BoardPinoutPanel({
     );
   };
 
-  const fitScale = Math.max(0.42, (containerWidth - 20) / STAGE_W);
+  const fitScale = Math.max(0.45, (containerWidth - 10) / STAGE_W);
   const effectiveScale = fitScale * zoomFactor;
 
   return (
-    <div className="p-2.5 space-y-2.5 text-[12px] bg-white">
+    <div className="p-2 space-y-2 text-[12px] bg-white">
       {/* Toolbar & Zoom Controls */}
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-3 text-[11px] text-slate-600">
@@ -838,7 +838,7 @@ export default function BoardPinoutPanel({
         onMouseLeave={() => {
           panDragRef.current.active = false;
         }}
-        className="border border-slate-200 rounded-md bg-[#F8F9FB] overflow-auto p-1.5 cursor-grab active:cursor-grabbing"
+        className="border border-slate-200 rounded-md bg-[#F8F9FB] overflow-auto p-1 cursor-grab active:cursor-grabbing"
       >
         {renderScaledOverlayStage(effectiveScale, 'inline')}
       </div>
@@ -1016,7 +1016,7 @@ export default function BoardPinoutPanel({
               ref={setModalViewportEl}
               className="overflow-auto max-h-[78vh] flex justify-center bg-[#F8F9FB] p-2 rounded border border-slate-200"
             >
-              {renderScaledOverlayStage(0.98 * modalZoomFactor, 'modal')}
+              {renderScaledOverlayStage(1.12 * modalZoomFactor, 'modal')}
             </DialogContent>
           </DialogBody>
         </DialogSurface>

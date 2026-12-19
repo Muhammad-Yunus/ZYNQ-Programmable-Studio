@@ -149,8 +149,8 @@ export async function runMockFlashTarget(
         [200, `[1/4] connect -url ${jtagServer} -> hw_server connected (Digilent/Xilinx JTAG Debug Probe)`],
         [220, `[2/4] targets -set {APU*} ; rst -system ; fpga -file ./build/${projSafe}.bit -> Done.`],
         [240, `[3/4] targets -set {ARM*#0} ; source ps7_init.tcl ; ps7_init ; ps7_post_config -> DDR3/MIO ready.`],
-        [260, `[4/4] dow ./build/ebaz_freertos.elf (158 KB) ; con -> FreeRTOS Cortex-A9 Core 0 running.`],
-        [160, `[INFO] [EBAZ4205 JTAG] ${clkInst} PL_XTAL ${clkMhz}MHz Active | Open 'Serial Client' (${project.uartPort} @ 115200) for UART1 logs.`],
+        [260, `[4/4] dow ./build/ebaz_freertos.elf (158 KB) ; con -> Simulated completion (no physical board connected).`],
+        [160, `[INFO] [MOCK JTAG] ${clkInst} PL_XTAL ${clkMhz}MHz configured in project. Connect real hardware via 'Serial Client' (${project.uartPort} @ 115200) for live UART/Waveform data.`],
       ];
 
   try {

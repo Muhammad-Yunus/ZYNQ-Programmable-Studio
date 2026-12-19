@@ -290,7 +290,7 @@ export default function CodePanel({
                 onClick={() => setActiveTab(f.id)}
                 className={`w-full flex items-center gap-1.5 px-1.5 py-0.5 rounded text-[11.5px] font-mono transition-colors ${
                   current.id === f.id
-                    ? 'bg-blue-50 text-blue-700 font-semibold border border-blue-200'
+                    ? 'bg-[#F6EEB8] text-[#353004] font-semibold border border-[#CFB904]'
                     : 'text-slate-700 hover:bg-slate-200/60 border border-transparent'
                 }`}
               >
@@ -339,7 +339,7 @@ export default function CodePanel({
               ) : (
                 <ChevronRight16Regular className="w-3.5 h-3.5 text-slate-500 shrink-0" />
               )}
-              <FolderOpen16Regular className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+              <FolderOpen16Regular className="w-3.5 h-3.5 text-[#827404] shrink-0" />
               <span className="truncate">{projectName}</span>
             </button>
 
@@ -395,7 +395,7 @@ export default function CodePanel({
                   onClick={() => setActiveTab('makefile')}
                   className={`w-full flex items-center gap-1.5 px-2 py-0.5 rounded text-[11.5px] font-mono transition-colors ${
                     activeTab === 'makefile'
-                      ? 'bg-blue-50 text-blue-700 font-semibold border border-blue-200'
+                      ? 'bg-[#F6EEB8] text-[#353004] font-semibold border border-[#CFB904]'
                       : 'text-slate-700 hover:bg-slate-200/60 border border-transparent'
                   }`}
                 >
