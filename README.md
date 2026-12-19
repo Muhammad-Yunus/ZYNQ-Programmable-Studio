@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/app-icon.svg" width="84" height="84" alt="ZYNQ Programmable Studio icon" />
+
 # ZYNQ Programmable Studio
 
 **Visual FPGA Hardware & FreeRTOS Firmware IDE for Xilinx Zynq-7010 (`EBAZ4205`)**
@@ -16,18 +18,6 @@ Design PL bitstreams, wire AXI-Stream/MM & FreeRTOS PS tasks with Vivado-style o
 [![SQLite](https://img.shields.io/badge/DB-SQLite%20%2B%20Drizzle%20ORM-003B57?style=for-the-badge&logo=sqlite&logoColor=white)](server/db/schema.ts)
 
 </div>
-
----
-
-## Highlights
-
-- **57 PL & PS Building Blocks** — `45 PL` FPGA fabric blocks (Verilog RTL + Xilinx Catalog IPs for DSP, SDR DDC/DUC, ADC/DAC, Audio I2S/TDM, HDMI/DVI, EMIO Ethernet, PWM, DMA) and `12 PS` FreeRTOS ARM Cortex-A9 modules (`ps7_cortexa9`, NEON FFT, CMA DMA heaps, lwIP UDP/TCP, FatFs SD, Telemetry).
-- **20 Pre-Built EBAZ4205 Preset Projects** — Ready-to-open workflows spanning HF SDR Receivers, Audio Mixers, Sobel Edge Vision, Dual-ADC Capture, Motor PWM, and Networked Telemetry.
-- **Zoomable Schematic & Interactive EBAZ4205 Pinout** — Smooth mouse-wheel zoom/pan Vivado-style orthogonal interconnect canvas (left inputs, right outputs, bus/scalar widths, multi-drop junction dots), full `.bit`/`.hwh` import with binary sync validation (`0xAA995566`), and compact real PCB photo with zoom-safe SVG leader lines mapping `DATA1`, `DATA2`, `DATA3`, `EMIO GMII`, `SD Card`, `LEDs`, `FAN`, `RTC DS1307`, and `JTAG`.
-- **Full Vivado & Vitis Codegen** — Generates synthesizable Verilog (`rtl/*.v`), Vivado Block Design (`design_1.tcl` with `synth_1`/`impl_1` completion guards), physical constraints (`ebaz4205.xdc`), self-contained FreeRTOS C (`src/*.c`), Vitis XSCT build (`vitis_build.tcl`), Vivado Hardware Manager JTAG script (`program_pl_jtag.tcl`), Vitis XSCT JTAG deploy (`flash_jtag.tcl`), and `Makefile`.
-- **Xilinx JTAG Debug Probe Pipeline (`hw_server`)** — Live **Scan JTAG Probes**, **Program PL (JTAG)** (`program_hw_devices` for `xc7z010` / `xsct fpga -file` fallback), and **Deploy & Run (JTAG)** (`rst -system` → `fpga -file` → `ps7_init` / `ps7_post_config` → `rst -processor` → `dow ebaz_freertos.elf` → `con` → `disconnect`).
-- **Built-in Web Serial Client (`UART1`)** — Connect directly from Chrome/Edge to EBAZ4205 `ps7_uart_1` (`115200 8N1` or custom baud rates) with USB VID:PID detection, `DTR`/`RTS` controls, ASCII/HEX RX toggle, timestamps, TX history, raw HEX TX, and `.log` download.
-- **Windows-Hardened Backend & Comprehensive Trace Logging** — File-based `.tcl` invocation (avoids `cmd.exe` quoting issues with `.bat`), `taskkill /T /F` tree cleanup on timeout, `Path`/`PATH` safe merging, `ARTIFACTS_DIR` short-path support for Windows `MAX_PATH`, rotating server logs (`data/logs/backend.log`), per-run disk logs (`build/run_<id>_*.log`), `GET /api/diagnostics`, and 1-click **`Export .log`** in the IDE terminal.
 
 ---
 
@@ -57,6 +47,18 @@ Design PL bitstreams, wire AXI-Stream/MM & FreeRTOS PS tasks with Vivado-style o
 > Browse, filter, duplicate, and launch 20 pre-built EBAZ4205 Zynq-7010 hardware + FreeRTOS projects from the unified workspace dashboard.
 
 ![ZYNQ Programmable Studio Workspaces Dashboard](docs/studio-workspaces.png)
+
+---
+
+## Key Highlights
+
+- **57 PL & PS Building Blocks** — `45 PL` FPGA fabric blocks (Verilog RTL + Xilinx Catalog IPs for DSP, SDR DDC/DUC, ADC/DAC, Audio I2S/TDM, HDMI/DVI, EMIO Ethernet, PWM, DMA) and `12 PS` FreeRTOS ARM Cortex-A9 modules (`ps7_cortexa9`, NEON FFT, CMA DMA heaps, lwIP UDP/TCP, FatFs SD, Telemetry).
+- **20 Pre-Built EBAZ4205 Preset Projects** — Ready-to-open workflows spanning HF SDR Receivers, Audio Mixers, Sobel Edge Vision, Dual-ADC Capture, Motor PWM, and Networked Telemetry.
+- **Zoomable Schematic & Interactive EBAZ4205 Pinout** — Smooth mouse-wheel zoom/pan Vivado-style orthogonal interconnect canvas (left inputs, right outputs, bus/scalar widths, multi-drop junction dots), full `.bit`/`.hwh` import with binary sync validation (`0xAA995566`), and compact real PCB photo with zoom-safe SVG leader lines mapping `DATA1`, `DATA2`, `DATA3`, `EMIO GMII`, `SD Card`, `LEDs`, `FAN`, `RTC DS1307`, and `JTAG`.
+- **Full Vivado & Vitis Codegen** — Generates synthesizable Verilog (`rtl/*.v`), Vivado Block Design (`design_1.tcl` with `synth_1`/`impl_1` completion guards), physical constraints (`ebaz4205.xdc`), self-contained FreeRTOS C (`src/*.c`), Vitis XSCT build (`vitis_build.tcl`), Vivado Hardware Manager JTAG script (`program_pl_jtag.tcl`), Vitis XSCT JTAG deploy (`flash_jtag.tcl`), and `Makefile`.
+- **Xilinx JTAG Debug Probe Pipeline (`hw_server`)** — Live **Scan JTAG Probes**, **Program PL (JTAG)** (`program_hw_devices` for `xc7z010` / `xsct fpga -file` fallback), and **Deploy & Run (JTAG)** (`rst -system` → `fpga -file` → `ps7_init` / `ps7_post_config` → `rst -processor` → `dow ebaz_freertos.elf` → `con` → `disconnect`).
+- **Built-in Web Serial Client (`UART1`)** — Connect directly from Chrome/Edge to EBAZ4205 `ps7_uart_1` (`115200 8N1` or custom baud rates) with USB VID:PID detection, `DTR`/`RTS` controls, ASCII/HEX RX toggle, timestamps, TX history, raw HEX TX, and `.log` download.
+- **Windows-Hardened Backend & Comprehensive Trace Logging** — File-based `.tcl` invocation (avoids `cmd.exe` quoting issues with `.bat`), `taskkill /T /F` tree cleanup on timeout, `Path`/`PATH` safe merging, `ARTIFACTS_DIR` short-path support for Windows `MAX_PATH`, rotating server logs (`data/logs/backend.log`), per-run disk logs (`build/run_<id>_*.log`), `GET /api/diagnostics`, and 1-click **`Export .log`** in the IDE terminal.
 
 ---
 

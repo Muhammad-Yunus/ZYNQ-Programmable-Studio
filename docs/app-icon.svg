@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="128" y2="128" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F2E48A"/>
+      <stop offset="55%" stop-color="#EAD971"/>
+      <stop offset="100%" stop-color="#CFB904"/>
+    </linearGradient>
+    <linearGradient id="chip" x1="36" y1="36" x2="92" y2="92" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2D2709"/>
+      <stop offset="100%" stop-color="#1F1B06"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Rounded app icon frame matching Fluent UI macOS Yellow header -->
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#bg)" stroke="#9E8D03" stroke-width="5"/>
+
+  <!-- Subtle inner highlight -->
+  <rect x="10" y="10" width="108" height="108" rx="22" stroke="#FCF6CB" stroke-width="2" stroke-opacity="0.55"/>
+
+  <!-- IC Pins (Top) -->
+  <g stroke="#1F1B06" stroke-width="5.5" stroke-linecap="round">
+    <line x1="44" y1="22" x2="44" y2="34"/>
+    <line x1="57" y1="22" x2="57" y2="34"/>
+    <line x1="71" y1="22" x2="71" y2="34"/>
+    <line x1="84" y1="22" x2="84" y2="34"/>
+  </g>
+  <!-- IC Pins (Bottom) -->
+  <g stroke="#1F1B06" stroke-width="5.5" stroke-linecap="round">
+    <line x1="44" y1="94" x2="44" y2="106"/>
+    <line x1="57" y1="94" x2="57" y2="106"/>
+    <line x1="71" y1="94" x2="71" y2="106"/>
+    <line x1="84" y1="94" x2="84" y2="106"/>
+  </g>
+  <!-- IC Pins (Left) -->
+  <g stroke="#1F1B06" stroke-width="5.5" stroke-linecap="round">
+    <line x1="22" y1="44" x2="34" y2="44"/>
+    <line x1="22" y1="57" x2="34" y2="57"/>
+    <line x1="22" y1="71" x2="34" y2="71"/>
+    <line x1="22" y1="84" x2="34" y2="84"/>
+  </g>
+  <!-- IC Pins (Right) -->
+  <g stroke="#1F1B06" stroke-width="5.5" stroke-linecap="round">
+    <line x1="94" y1="44" x2="106" y2="44"/>
+    <line x1="94" y1="57" x2="106" y2="57"/>
+    <line x1="94" y1="71" x2="106" y2="71"/>
+    <line x1="94" y1="84" x2="106" y2="84"/>
+  </g>
+
+  <!-- Zynq SoC Package Body -->
+  <rect x="33" y="33" width="62" height="62" rx="11" fill="url(#chip)"/>
+
+  <!-- Inner Die Grid / PL-PS Interconnect Symbol -->
+  <rect x="44" y="44" width="40" height="40" rx="5" stroke="#EAD971" stroke-width="3" fill="none"/>
+  <line x1="64" y1="44" x2="64" y2="84" stroke="#EAD971" stroke-width="2.5" stroke-dasharray="4 3"/>
+  <rect x="49.5" y="49.5" width="9" height="9" rx="1.5" fill="#EAD971"/>
+  <rect x="49.5" y="69.5" width="9" height="9" rx="1.5" fill="#CFB904"/>
+  <rect x="69.5" y="49.5" width="9" height="9" rx="1.5" fill="#CFB904"/>
+  <rect x="69.5" y="69.5" width="9" height="9" rx="1.5" fill="#EAD971"/>
+  <polyline points="54,64 64,64 74,54" stroke="#FAF5D4" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
