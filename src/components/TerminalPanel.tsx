@@ -324,12 +324,6 @@ export default function TerminalPanel({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          {isRunning && activeTab === 'build' && !collapsed && (
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#494107] bg-[#FAF5D4] border border-[#E5D35E] px-2 py-0.5 rounded">
-              <Spinner size="extra-tiny" />
-              <span>Process running...</span>
-            </span>
-          )}
           {activeTab === 'build' && !collapsed && logs.length > 0 && (
             <button
               type="button"
