@@ -186,27 +186,25 @@ flowchart LR
 - **Xilinx Vivado & Vitis** (discovery-only; required only for **Real Local CLI** mode — **Mock Runner** works immediately without Xilinx software)
 - **Chromium Browser (Chrome / Edge)** on `http://localhost:3000` or HTTPS to use the **Web Serial Client**
 
-### 1. One-Command Full Install & Vivado/Vitis Auto-Discovery
+### 1. Interactive CLI Installer (Recommended — No Manual `npm install` Needed)
 
-The installer installs all npm packages, verifies `tsx`, `vite`, all runtime dependencies, native `better-sqlite3`, ESM SQLite/seed/codegen bootstrap (`data/zynqflow.db`), scans your machine for existing Xilinx tools (**discovery only** — never downloads or installs Xilinx tools), runs live CLI execution probes (`vivado -version`, `xsct` script probe), checks workspace/version compatibility, saves clean paths into `.env`, writes `data/logs/install.log` + `data/logs/install-verify.json`, and verifies `npm run lint` + `npm run build`.
+Run the standalone step-by-step installer directly. It checks system prerequisites (Node.js ≥ 20, npm, Python 3, C++ build tools, disk space), asks for confirmation before installing missing packages (automatically handling `--legacy-peer-deps` fallback), verifies `better-sqlite3` and SQLite/codegen bootstrap (`data/zynqflow.db`), searches for AMD/Xilinx **Vivado & Vitis** (including **AMD 2025.x `AMDDesignTools\2025.2\{Vivado,Vitis}\bin`** and classic `Xilinx` layouts while strictly ignoring non-Xilinx toolchains like `STM32CubeIDE`), **pauses to ask you for the real path if any tool isn't found**, runs live CLI probes, syncs `.env`, and optionally verifies `lint` + `build`.
 
-- **Windows (`scripts/install.ps1`)** inspects `PATH`, active `XILINX_*` env vars, **Windows Registry Uninstall keys**, **Start Menu shortcuts**, and all active local drives (`C:`–`Z:`) across Classic, Unified AMD, `Vivado_Lab`, `SDK`, and `arm-none-eabi-gcc.exe`, and checks `LongPathsEnabled` / Windows `MAX_PATH`.
-- **Linux / macOS / WSL2 (`scripts/install.sh`)** inspects `PATH`, active `XILINX_*` env vars, `/tools`, `/opt`, `/usr/local`, `/data`, and `$HOME` across Classic/Unified layouts, `Vivado_Lab`, `SDK`, and `arm-none-eabi-gcc`.
-
-**Linux / macOS / WSL2:**
-```bash
-git clone <your-repo-url>
-cd zynq-programmable-studio
-npm run setup
-# or: bash scripts/install.sh
-```
+- **Windows (`scripts/install.ps1`)** inspects `PATH`, `XILINX_*` env vars, **Windows Registry Uninstall keys**, **Start Menu shortcuts**, and all local drives (`C:`–`Z:`), including `C:\AMDDesignTools\2025.2\Vivado\bin`, `C:\AMDDesignTools\2025.2\Vitis\bin`, `Vivado_Lab`, `SDK`, and Xilinx `arm-none-eabi-gcc.exe`. Supports `-Yes` and `-NonInteractive`.
+- **Linux / macOS / WSL2 (`scripts/install.sh`)** inspects `PATH`, `XILINX_*` env vars, `/tools`, `/opt`, `/usr/local`, `/data`, and `$HOME` across `AMDDesignTools`, `AMD`, and `Xilinx` layouts. Supports `--yes` / `-y` and `--non-interactive`.
 
 **Windows (PowerShell):**
 ```powershell
 git clone <your-repo-url>
 cd zynq-programmable-studio
-npm run setup:win
-# or: powershell -ExecutionPolicy Bypass -File scripts/install.ps1
+powershell -ExecutionPolicy Bypass -File scripts/install.ps1
+```
+
+**Linux / macOS / WSL2 (Bash):**
+```bash
+git clone <your-repo-url>
+cd zynq-programmable-studio
+bash scripts/install.sh
 ```
 
 > **Windows Tip (`MAX_PATH`):** If your repo lives in a deeply nested folder on Windows, set a short workspace path in `.env` such as `ARTIFACTS_DIR="C:\\zynq_ws"` to avoid Vivado/Vitis 260-character path limits.

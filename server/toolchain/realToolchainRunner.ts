@@ -62,9 +62,21 @@ function normalizeJtagServerUrls(rawInput?: string): {
   };
 }
 
-function findInPath(names: string[]): string | null {
+const XILINX_TOOL_PATH_RE =
+  /[/\\](Xilinx|AMD|AMDDesignTools|Vivado|Vivado_Lab|Vitis|SDK)[/\\]/i;
+const XILINX_ARM_GCC_RE =
+  /[/\\](Xilinx|AMD|AMDDesignTools)[/\\].*[/\\](Vitis|SDK)[/\\]|[/\\](Vitis|SDK)[/\\].*[/\\]gnu[/\\]aarch32[/\\]/i;
+
+function findInPath(
+  names: string[],
+  options?: {
+    requirePathRegex?: RegExp;
+    rejectPathRegex?: RegExp;
+  }
+): { hit: string | null; rejected: string | null } {
   const isWin = process.platform === 'win32';
   const finder = isWin ? 'where' : 'which';
+  const finderArgs = isWin ? [] : ['-a'];
   const queryNames = isWin
     ? Array.from(
         new Set(
@@ -73,28 +85,43 @@ function findInPath(names: string[]): string | null {
       )
     : names;
 
+  let firstRejected: string | null = null;
+
   for (const name of queryNames) {
     try {
-      const res = spawnSync(finder, [name], { encoding: 'utf8', shell: false });
+      const res = spawnSync(finder, [...finderArgs, name], { encoding: 'utf8', shell: false });
       if (res.status === 0 && res.stdout) {
         const lines = res.stdout
           .split(/\r?\n/)
           .map((l) => l.trim())
           .filter((l) => Boolean(l) && fs.existsSync(l));
         if (lines.length === 0) continue;
-        if (isWin) {
-          const winExec =
-            lines.find((l) => /\.(bat|cmd)$/i.test(l)) ||
-            lines.find((l) => /\.exe$/i.test(l));
-          if (winExec) return winExec;
+
+        const ordered = isWin
+          ? [
+              ...lines.filter((l) => /\.(bat|cmd)$/i.test(l)),
+              ...lines.filter((l) => /\.exe$/i.test(l)),
+              ...lines.filter((l) => !/\.(bat|cmd|exe)$/i.test(l)),
+            ]
+          : lines;
+
+        for (const candidate of ordered) {
+          if (options?.requirePathRegex && !options.requirePathRegex.test(candidate)) {
+            if (!firstRejected) firstRejected = candidate;
+            continue;
+          }
+          if (options?.rejectPathRegex && options.rejectPathRegex.test(candidate)) {
+            if (!firstRejected) firstRejected = candidate;
+            continue;
+          }
+          return { hit: candidate, rejected: firstRejected };
         }
-        return lines[0];
       }
     } catch {
       // ignore missing finder
     }
   }
-  return null;
+  return { hit: null, rejected: firstRejected };
 }
 
 function getCandidateXilinxRoots(): string[] {
@@ -125,11 +152,18 @@ function getCandidateXilinxRoots(): string[] {
   }
 
   if (isWin) {
-    // Check C:..Z: quickly for standard Xilinx / AMD / tools folders
+    // Check C:..Z: quickly for standard Xilinx / AMD / AMDDesignTools folders
     for (let code = 67; code <= 90; code++) {
       const drive = `${String.fromCharCode(code)}:\\`;
       if (!fs.existsSync(drive)) continue;
-      for (const sub of ['Xilinx', 'AMD', 'tools\\Xilinx', 'tools\\AMD']) {
+      for (const sub of [
+        'Xilinx',
+        'AMD',
+        'AMDDesignTools',
+        'tools\\Xilinx',
+        'tools\\AMD',
+        'tools\\AMDDesignTools',
+      ]) {
         roots.push(path.join(drive, sub));
       }
     }
@@ -138,7 +172,14 @@ function getCandidateXilinxRoots(): string[] {
     roots.push(
       path.join(pf, 'Xilinx'),
       path.join(pf, 'AMD'),
-      ...(userHome ? [path.join(userHome, 'Xilinx'), path.join(userHome, 'AMD')] : [])
+      path.join(pf, 'AMDDesignTools'),
+      ...(userHome
+        ? [
+            path.join(userHome, 'Xilinx'),
+            path.join(userHome, 'AMD'),
+            path.join(userHome, 'AMDDesignTools'),
+          ]
+        : [])
     );
   } else {
     roots.push(
@@ -147,13 +188,17 @@ function getCandidateXilinxRoots(): string[] {
       '/opt/Xilinx',
       '/opt/xilinx',
       '/tools/AMD',
+      '/tools/AMDDesignTools',
       '/opt/AMD',
       '/opt/amd',
+      '/opt/AMDDesignTools',
       '/usr/local/Xilinx',
       '/usr/local/xilinx',
       '/data/Xilinx',
+      '/data/AMDDesignTools',
       path.join(process.env.HOME || '/root', 'Xilinx'),
-      path.join(process.env.HOME || '/root', 'AMD')
+      path.join(process.env.HOME || '/root', 'AMD'),
+      path.join(process.env.HOME || '/root', 'AMDDesignTools')
     );
   }
 
@@ -183,8 +228,15 @@ function findInXilinxRoots(subDirs: string[], binName: string): string | null {
   const gnuHostTag = isWin ? 'nt' : 'lin';
   const tryArmGccInBase = (prodVerDir: string): string | null => {
     if (binName !== 'arm-none-eabi-gcc') return null;
-    const armBinDir = path.join(prodVerDir, 'gnu', 'aarch32', gnuHostTag, 'gcc-arm-none-eabi', 'bin');
-    return tryBinDir(armBinDir);
+    const armCandidates = [
+      path.join(prodVerDir, 'gnu', 'aarch32', gnuHostTag, 'gcc-arm-none-eabi', 'bin'),
+      path.join(prodVerDir, 'gnu', 'aarch32', gnuHostTag, 'bin'),
+    ];
+    for (const dir of armCandidates) {
+      const hit = tryBinDir(dir);
+      if (hit) return hit;
+    }
+    return null;
   };
 
   for (const root of roots) {
@@ -232,7 +284,13 @@ function probeBinary(
   envKey: string,
   cmdNames: string[],
   xilinxProducts: string[] = [],
-  options?: { rejectPathRegex?: RegExp; rejectMessage?: string }
+  options?: {
+    requirePathRegex?: RegExp;
+    requireMessage?: string;
+    rejectPathRegex?: RegExp;
+    rejectMessage?: string;
+    preferXilinxRootsFirst?: boolean;
+  }
 ): ToolchainBinaryInfo {
   const isWin = process.platform === 'win32';
   const envOverride = process.env[envKey]?.trim();
@@ -250,7 +308,11 @@ function probeBinary(
     }
     if (resolved) {
       source = 'env';
-      if (options?.rejectPathRegex?.test(resolved)) {
+      if (options?.requirePathRegex && !options.requirePathRegex.test(resolved)) {
+        warning =
+          options.requireMessage ||
+          `${envKey} points outside Xilinx/AMD installation: ${resolved}`;
+      } else if (options?.rejectPathRegex?.test(resolved)) {
         warning = options.rejectMessage || `${envKey} points to an incompatible path: ${resolved}`;
       }
     } else {
@@ -258,16 +320,30 @@ function probeBinary(
     }
   }
 
+  if (!resolved && options?.preferXilinxRootsFirst && xilinxProducts.length > 0) {
+    const rootHit = findInXilinxRoots(xilinxProducts, cmdNames[0]);
+    if (rootHit) {
+      resolved = rootHit;
+      source = 'xilinx_root';
+      warning = null;
+    }
+  }
+
   if (!resolved) {
-    const pathHit = findInPath(cmdNames);
-    if (pathHit && (!options?.rejectPathRegex || !options.rejectPathRegex.test(pathHit))) {
+    const { hit: pathHit, rejected } = findInPath(cmdNames, {
+      requirePathRegex: options?.requirePathRegex,
+      rejectPathRegex: options?.rejectPathRegex,
+    });
+    if (pathHit) {
       resolved = pathHit;
       source = 'path';
     } else {
-      if (pathHit && options?.rejectPathRegex?.test(pathHit)) {
+      if (rejected) {
         warning =
-          options.rejectMessage ||
-          `PATH resolved ${label} at ${pathHit}, which cannot provide full SDK functionality; scanning Xilinx roots instead.`;
+          (options?.rejectPathRegex?.test(rejected)
+            ? options?.rejectMessage
+            : options?.requireMessage) ||
+          `Ignored non-Xilinx ${label} on PATH (${rejected}); only Xilinx/AMD Vivado/Vitis/SDK installations are supported.`;
       }
       if (xilinxProducts.length > 0) {
         const rootHit = findInXilinxRoots(xilinxProducts, cmdNames[0]);
@@ -297,26 +373,41 @@ function probeBinary(
 }
 
 export function getLocalToolchainStatus(): ToolchainStatusResponse {
-  const vivado = probeBinary('vivado', 'VIVADO_BIN', ['vivado'], ['Vivado']);
+  const vivado = probeBinary('vivado', 'VIVADO_BIN', ['vivado'], ['Vivado'], {
+    requirePathRegex: XILINX_TOOL_PATH_RE,
+  });
   // Strictly resolve XSCT from Vitis / SDK (Vivado-only xsct/xsdb lacks platform create & FreeRTOS embeddedsw)
   const xsct = probeBinary('xsct', 'XSCT_BIN', ['xsct'], ['Vitis', 'SDK'], {
+    requirePathRegex: XILINX_TOOL_PATH_RE,
     rejectPathRegex: /[/\\]Vivado[/\\]/i,
     rejectMessage:
       'Detected xsct inside Vivado directory instead of Vitis/SDK; Vivado XSCT cannot build FreeRTOS BSP/ELF.',
   });
-  const vitis = probeBinary('vitis', 'VITIS_BIN', ['vitis'], ['Vitis']);
+  const vitis = probeBinary('vitis', 'VITIS_BIN', ['vitis'], ['Vitis'], {
+    requirePathRegex: XILINX_TOOL_PATH_RE,
+  });
   const hwServer = probeBinary(
     'hw_server',
     'HW_SERVER_BIN',
     ['hw_server'],
-    ['Vivado', 'Vitis', 'Vivado_Lab', 'SDK']
+    ['Vivado', 'Vitis', 'Vivado_Lab', 'SDK'],
+    { requirePathRegex: XILINX_TOOL_PATH_RE }
   );
-  const bootgen = probeBinary('bootgen', 'BOOTGEN_BIN', ['bootgen'], ['Vitis', 'Vivado', 'SDK']);
+  const bootgen = probeBinary('bootgen', 'BOOTGEN_BIN', ['bootgen'], ['Vitis', 'Vivado', 'SDK'], {
+    requirePathRegex: XILINX_TOOL_PATH_RE,
+  });
+  // Strictly resolve arm-none-eabi-gcc from Xilinx Vitis/SDK — never pick up STM32CubeIDE, Keil, Arduino, etc.
   const armGcc = probeBinary(
     'arm-none-eabi-gcc',
     'ARM_GCC_BIN',
     ['arm-none-eabi-gcc'],
-    ['Vitis', 'SDK']
+    ['Vitis', 'SDK'],
+    {
+      preferXilinxRootsFirst: true,
+      requirePathRegex: XILINX_ARM_GCC_RE,
+      requireMessage:
+        'Ignored non-Xilinx arm-none-eabi-gcc outside Vitis/SDK (e.g. STM32CubeIDE/Keil/Arm GNU). Only Xilinx Vitis/SDK GNU AArch32 toolchain is accepted.',
+    }
   );
   const ssh = probeBinary('ssh', 'SSH_BIN', ['ssh']);
 
@@ -1421,7 +1512,7 @@ export async function runRealFlashTarget(
       if (!SAFE_SSH_HOST_RE.test(project.sshHost)) {
         throw new Error(`Invalid SSH host format: ${project.sshHost}`);
       }
-      const scpPath = findInPath(['scp']);
+      const scpPath = findInPath(['scp']).hit;
       if (!scpPath || !status.tools.ssh.path) {
         fail(startedAt, `'ssh'/'scp' binaries not found on host.`);
         return;
