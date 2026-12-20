@@ -1002,7 +1002,6 @@ set_property -dict [list \\
   CONFIG.BPortWidth {16} \\
   CONFIG.OutputWidth {16} \\
 ] [get_bd_cells ${inst}]
-catch { set_property CONFIG.Has_ARESETn {true} [get_bd_cells ${inst}] }
 catch { set_property CONFIG.ARESETN {true} [get_bd_cells ${inst}] }`;
 
     case 'viterbi_fec':
@@ -1523,11 +1522,13 @@ export function generateVivadoTcl(
   const drivenStreamTargets = new Set<string>(byTargetPin.keys());
   const floatingAxisTargets: Array<{ pinBase: string }> = [];
 
+  let constIdx = 0;
   for (const plNode of instantiatedPlNodes) {
     const inst = sanitizeId(plNode.instanceName || plNode.label);
     if (plNode.type === 'complex_mult' && !drivenCmpyPortB.has(plNode.id)) {
-      const cOne = `const_${inst.toLowerCase()}_bval`;
-      const cData = `const_${inst.toLowerCase()}_bdat`;
+      const tag = ++constIdx;
+      const cOne = `c_cm${tag}_bv`;
+      const cData = `c_cm${tag}_bd`;
       dynamicWireLines.push(
         `create_bd_cell -type ip -vlnv xilinx.com:ip:xlconstant:1.1 ${cOne}`,
         `set_property -dict [list CONFIG.CONST_WIDTH {1} CONFIG.CONST_VAL {1}] [get_bd_cells ${cOne}]`,
@@ -1540,8 +1541,9 @@ export function generateVivadoTcl(
       dynamicWireLines.push(`safe_connect_net processing_system7_0/FCLK_RESET0_N ${inst}/probe0`);
     } else if (plNode.type === 'fft_pl_ip') {
       // xfft:9.1 requires S_AXIS_CONFIG valid/data tied cleanly to prevent [BD 41-759]
-      const cfgVld = `const_${inst.toLowerCase()}_cfgvld`;
-      const cfgDat = `const_${inst.toLowerCase()}_cfgdat`;
+      const tag = ++constIdx;
+      const cfgVld = `c_fft${tag}_cv`;
+      const cfgDat = `c_fft${tag}_cd`;
       dynamicWireLines.push(
         `create_bd_cell -type ip -vlnv xilinx.com:ip:xlconstant:1.1 ${cfgVld}`,
         `set_property -dict [list CONFIG.CONST_WIDTH {1} CONFIG.CONST_VAL {0}] [get_bd_cells ${cfgVld}]`,
@@ -1665,8 +1667,14 @@ export function generateVivadoTcl(
     );
     const ownerDom = (ownerNode && cellDomainById.get(ownerNode.id)) || fclkDomain;
     if (ownerDom.clkNet === fclkDomain.clkNet) {
+      // Zynq-7000 S_AXI_HP0 is AXI3 while AXI DMA masters are AXI4; SmartConnect converts protocol & width cleanly.
       dynamicWireLines.push(
-        `connect_bd_intf_net [get_bd_intf_pins ${hp0Masters[0]}] [get_bd_intf_pins processing_system7_0/S_AXI_HP0]`
+        `create_bd_cell -type ip -vlnv xilinx.com:ip:smartconnect:1.0 axi_mem_smc`,
+        `set_property -dict [list CONFIG.NUM_SI {1} CONFIG.NUM_MI {1}] [get_bd_cells axi_mem_smc]`,
+        `connect_bd_net [get_bd_pins processing_system7_0/FCLK_CLK0] [get_bd_pins axi_mem_smc/aclk]`,
+        `connect_bd_net [get_bd_pins rst_ps7_0_${ps7FclkMhz}M/peripheral_aresetn] [get_bd_pins axi_mem_smc/aresetn]`,
+        `connect_bd_intf_net [get_bd_intf_pins ${hp0Masters[0]}] [get_bd_intf_pins axi_mem_smc/S00_AXI]`,
+        `connect_bd_intf_net [get_bd_intf_pins axi_mem_smc/M00_AXI] [get_bd_intf_pins processing_system7_0/S_AXI_HP0]`
       );
     } else {
       dynamicWireLines.push(

@@ -559,6 +559,7 @@ export default function StudioEditor() {
                   onEdgesChange={handleEdgesChange}
                   onDropLibraryBlock={(item, x, y) => handleAddBlock(item, x, y)}
                   onRunVivadoTcl={() => void handleRunVivado()}
+                  isRunning={isBuildRunning}
                   onProbeSignal={(sig) =>
                     setOutputNotes((prev) => [
                       ...prev,

@@ -252,6 +252,8 @@ ${S_AXI_PORTS}
     // Physical AD9226 12-bit Parallel CMOS Interface (EBAZ4205 Bank 34/35 LVCMOS33)
     input  wire [11:0]           adc_d,
     input  wire                  adc_otr,
+    (* X_INTERFACE_INFO = "xilinx.com:signal:clock:1.0 adc_clk CLK" *)
+    (* X_INTERFACE_PARAMETER = "XIL_INTERFACENAME adc_clk, FREQ_HZ 50000000" *)
     output wire                  adc_clk,
 
     (* X_INTERFACE_INFO = "xilinx.com:interface:axis:1.0 M_AXIS TDATA" *)
@@ -345,6 +347,8 @@ module adc_dual_iddr #(
     input  wire                  aresetn,
 ${S_AXI_PORTS}
     input  wire [13:0]           ddr_in,
+    (* X_INTERFACE_INFO = "xilinx.com:signal:clock:1.0 adc_clk CLK" *)
+    (* X_INTERFACE_PARAMETER = "XIL_INTERFACENAME adc_clk, FREQ_HZ 50000000" *)
     output wire                  adc_clk,
 
     (* X_INTERFACE_INFO = "xilinx.com:interface:axis:1.0 M_AXIS TDATA" *)

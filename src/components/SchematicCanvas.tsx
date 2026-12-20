@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Spinner } from '@fluentui/react-components';
 import {
   Add16Regular,
   AutoFitWidth20Regular,
@@ -42,6 +43,7 @@ interface SchematicCanvasProps {
   onEdgesChange: (nextEdges: SchematicEdge[]) => void;
   onDropLibraryBlock: (item: BlockLibraryItem, x: number, y: number) => void;
   onRunVivadoTcl: () => void;
+  isRunning?: boolean;
   onProbeSignal?: (label: string) => void;
 }
 
@@ -835,6 +837,7 @@ export default function SchematicCanvas({
   onEdgesChange,
   onDropLibraryBlock,
   onRunVivadoTcl,
+  isRunning = false,
   onProbeSignal,
 }: SchematicCanvasProps) {
   const bundleByNodeId = useMemo(
@@ -1308,11 +1311,20 @@ export default function SchematicCanvas({
         <button
           type="button"
           onClick={onRunVivadoTcl}
-          title="Run Vivado Block Design Synthesis & Bitstream"
-          className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-[12px] font-semibold text-[#494107] hover:bg-[#FAF5D4] transition-colors whitespace-nowrap"
+          disabled={isRunning}
+          title={
+            isRunning
+              ? 'Vivado Block Design synthesis is running in the background'
+              : 'Run Vivado Block Design Synthesis & Bitstream'
+          }
+          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-[12px] font-semibold transition-colors whitespace-nowrap ${
+            isRunning
+              ? 'bg-[#FAF5D4] text-[#494107] border border-[#E5D35E] cursor-wait'
+              : 'text-[#494107] hover:bg-[#FAF5D4]'
+          }`}
         >
-          <Play16Regular />
-          <span>Vivado Bitstream</span>
+          {isRunning ? <Spinner size="extra-tiny" /> : <Play16Regular />}
+          <span>{isRunning ? 'Synthesizing...' : 'Vivado Bitstream'}</span>
         </button>
 
         {(selectedNodeId || selectedEdgeId) && (

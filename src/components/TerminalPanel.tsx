@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Spinner } from '@fluentui/react-components';
 import {
   ArrowDownload16Regular,
   ChevronDown16Regular,
@@ -269,10 +270,12 @@ export default function TerminalPanel({
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            <Code16Regular />
+            {isRunning ? <Spinner size="extra-tiny" /> : <Code16Regular />}
             <span>Build &amp; Flash Log</span>
             {isRunning && (
-              <span className="text-[10px] font-mono text-[#645905]">(Streaming)</span>
+              <span className="text-[10.5px] font-mono text-[#645905] font-medium">
+                Running...
+              </span>
             )}
           </button>
 
@@ -321,6 +324,12 @@ export default function TerminalPanel({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          {isRunning && activeTab === 'build' && !collapsed && (
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#494107] bg-[#FAF5D4] border border-[#E5D35E] px-2 py-0.5 rounded">
+              <Spinner size="extra-tiny" />
+              <span>Process running...</span>
+            </span>
+          )}
           {activeTab === 'build' && !collapsed && logs.length > 0 && (
             <button
               type="button"
