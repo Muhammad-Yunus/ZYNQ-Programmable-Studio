@@ -19,6 +19,7 @@ import {
   serverLog,
 } from './logger';
 import {
+  getDefaultToolchainMode,
   getLocalToolchainStatus,
   runRealFlashTarget,
   runRealVitisBuild,
@@ -151,7 +152,7 @@ apiRouter.post('/projects', (req, res) => {
       sshHost: String(sshHost),
       uartPort: String(uartPort),
       jtagServer: String(jtagServer),
-      toolchainMode: 'mock',
+      toolchainMode: getDefaultToolchainMode(),
       status: 'draft',
       createdAt: now,
       updatedAt: now,

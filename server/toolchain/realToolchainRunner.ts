@@ -293,7 +293,8 @@ function probeBinary(
   }
 ): ToolchainBinaryInfo {
   const isWin = process.platform === 'win32';
-  const envOverride = process.env[envKey]?.trim();
+  const rawEnvOverride = process.env[envKey]?.trim();
+  const envOverride = isWin && rawEnvOverride ? rawEnvOverride.replace(/\\\\/g, '\\') : rawEnvOverride;
   let resolved: string | null = null;
   let source: ToolchainBinaryInfo['source'] = 'missing';
   let warning: string | null = null;
@@ -466,6 +467,17 @@ export function getLocalToolchainStatus(): ToolchainStatusResponse {
       ssh,
     },
   };
+}
+
+export function getDefaultToolchainMode(status?: ToolchainStatusResponse): 'real' | 'mock' {
+  const tc = status ?? getLocalToolchainStatus();
+  const allReady =
+    tc.tools.vivado.available &&
+    tc.tools.xsct.available &&
+    tc.tools.hwServer.available &&
+    tc.tools.bootgen.available &&
+    tc.tools.armGcc.available;
+  return allReady ? 'real' : 'mock';
 }
 
 export function writeWorkspaceArtifacts(

@@ -851,8 +851,8 @@ function Sync-EnvTool {
     $anyPattern = "(?m)^#?\s*${escapedKey}=.*$"
 
     if (-not [string]::IsNullOrWhiteSpace($val)) {
-      $escapedVal = $val.Replace('\', '\\').Replace('"', '\"')
-      $newLine = "$key=`"$escapedVal`""
+      $cleanVal = $val.Replace('"', '')
+      $newLine = "$key=`"$cleanVal`""
       if ([regex]::IsMatch($content, $anyPattern)) {
         $reAny = New-Object System.Text.RegularExpressions.Regex($anyPattern)
         $content = $reAny.Replace($content, { param($m) $newLine }, 1)
@@ -908,7 +908,9 @@ $reportObj = @{
   armGccExecOk  = $ArmGccExecOk
   warnings      = @($Warnings)
 }
-$reportObj | ConvertTo-Json -Depth 4 | Set-Content -Path $VerifyJson -Encoding UTF8
+$utf8NoBomReport = New-Object System.Text.UTF8Encoding($false)
+$reportJson = $reportObj | ConvertTo-Json -Depth 4
+[System.IO.File]::WriteAllText($VerifyJson, $reportJson, $utf8NoBomReport)
 Write-Log "OK" "Saved install diagnostics report ($VerifyJson)" Green
 
 # ==============================================================================

@@ -13,8 +13,12 @@ import {
   getInstallVerifyReport,
   serverLog,
 } from './server/logger';
+import { eq } from 'drizzle-orm';
+import { db } from './server/db';
+import { projects } from './server/db/schema';
 import {
   cleanupStaleRunningBuilds,
+  getDefaultToolchainMode,
   getLocalToolchainStatus,
 } from './server/toolchain/realToolchainRunner';
 import fs from 'fs';
@@ -56,11 +60,36 @@ async function startServer() {
   }
 
   const tc = getLocalToolchainStatus();
+  const defaultToolchainMode = getDefaultToolchainMode(tc);
+  const autoPromoteMarker = path.join(process.cwd(), 'data', '.real_cli_default_applied');
+  if (defaultToolchainMode === 'real' && !fs.existsSync(autoPromoteMarker)) {
+    try {
+      const updated = db
+        .update(projects)
+        .set({ toolchainMode: 'real' })
+        .where(eq(projects.toolchainMode, 'mock'))
+        .returning({ id: projects.id })
+        .all();
+      fs.mkdirSync(path.dirname(autoPromoteMarker), { recursive: true });
+      fs.writeFileSync(autoPromoteMarker, new Date().toISOString(), 'utf8');
+      if (updated.length > 0) {
+        serverLog(
+          'INFO',
+          'STARTUP',
+          `All AMD/Xilinx tools detected; switched ${updated.length} project(s) default execution mode to Real Local CLI.`
+        );
+      }
+    } catch (err) {
+      serverLog('WARN', 'STARTUP', `Could not auto-promote default toolchain mode: ${(err as Error).message}`);
+    }
+  }
+
   const installReport = getInstallVerifyReport();
   serverLog('INFO', 'STARTUP', `ZYNQ Programmable Studio listening on http://0.0.0.0:${PORT}`, {
     platform: `${process.platform}-${process.arch}`,
     node: process.version,
     mode: process.env.NODE_ENV || 'development',
+    defaultToolchainMode,
     artifactsDir,
     artifactsWritable,
     installVerified: Boolean(installReport),

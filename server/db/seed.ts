@@ -9,6 +9,7 @@ import {
   hasCrampedOrOverlappingNodes,
   normalizeNodePinSides,
 } from '../../src/shared/schematicLayout';
+import { getDefaultToolchainMode } from '../toolchain/realToolchainRunner';
 import type { SchematicEdge, SchematicNode } from '../../src/shared/types';
 
 export function buildTemplateGraph(template: string): {
@@ -352,7 +353,7 @@ export async function seedDatabaseIfEmpty() {
         clockFreqMhz: preset.clockFreqMhz,
         sshHost: preset.sshHost,
         uartPort: preset.uartPort,
-        toolchainMode: 'mock',
+        toolchainMode: getDefaultToolchainMode(),
         status: preset.status,
         createdAt: stamp,
         updatedAt: stamp,

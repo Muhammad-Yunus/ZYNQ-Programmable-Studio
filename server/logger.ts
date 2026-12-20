@@ -60,7 +60,8 @@ export function getInstallVerifyReport(): Record<string, unknown> | null {
   try {
     const reportPath = path.join(LOG_DIR, 'install-verify.json');
     if (!fs.existsSync(reportPath)) return null;
-    return JSON.parse(fs.readFileSync(reportPath, 'utf8')) as Record<string, unknown>;
+    const raw = fs.readFileSync(reportPath, 'utf8').replace(/^\uFEFF/, '');
+    return JSON.parse(raw) as Record<string, unknown>;
   } catch {
     return null;
   }
