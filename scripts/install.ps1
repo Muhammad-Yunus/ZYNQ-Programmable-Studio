@@ -183,12 +183,35 @@ if ($gitCmd) {
   Write-Log "WARN" "Git not found (optional, recommended for updates)." Yellow
 }
 
-$pyCmd = Get-Command python -ErrorAction SilentlyContinue
-if (-not $pyCmd) { $pyCmd = Get-Command python3 -ErrorAction SilentlyContinue }
-if ($pyCmd) {
-  Write-Log "OK" "Python detected ($($pyCmd.Source))" Green
+$SystemPython = $null
+$SkippedVenvPython = $null
+foreach ($pyName in @("python", "python3")) {
+  $pyCandidates = @(Get-Command $pyName -All -ErrorAction SilentlyContinue)
+  foreach ($cand in $pyCandidates) {
+    $src = $cand.Source
+    if (-not $src -or -not (Test-Path $src -PathType Leaf)) { continue }
+    # Ignore Windows Store app execution alias stub
+    if ($src -match "WindowsApps") { continue }
+    $binDir = Split-Path $src -Parent
+    $venvRoot = Split-Path $binDir -Parent
+    $isVenv = ($src -match "[\\/](venv|\.venv|virtualenv|conda|miniconda|anaconda|envs|\.ecs-toolchain)[\\/]") -or
+              (Test-Path (Join-Path $venvRoot "pyvenv.cfg"))
+    if ($isVenv) {
+      if (-not $SkippedVenvPython) { $SkippedVenvPython = $src }
+      continue
+    }
+    $SystemPython = $src
+    break
+  }
+  if ($SystemPython) { break }
+}
+if ($SystemPython) {
+  Write-Log "OK" "System Python detected ($SystemPython)" Green
+} elseif ($SkippedVenvPython) {
+  Write-Log "INFO" "Only a virtualenv/external Python was found ($SkippedVenvPython) - skipping it so it stays untouched." DarkGray
+  Write-Host "  Note: Setup never runs pip or modifies any Python venv (system Python is only needed if better-sqlite3 must compile from source)." -ForegroundColor DarkGray
 } else {
-  Write-Log "WARN" "Python 3 not found (only needed if better-sqlite3 must compile from source)." Yellow
+  Write-Log "WARN" "System Python 3 not found (only needed if better-sqlite3 must compile from source)." Yellow
   Write-Host "  Hint: winget install Python.Python.3.12" -ForegroundColor DarkGray
 }
 

@@ -186,14 +186,30 @@ else
   log_warn "Git not found (optional, recommended for updates)."
 fi
 
+SYSTEM_PYTHON=""
+SKIPPED_VENV_PYTHON=""
+while IFS= read -r py_cand; do
+  [ -n "$py_cand" ] && [ -x "$py_cand" ] || continue
+  py_root="$(dirname "$(dirname "$py_cand")")"
+  if [[ "$py_cand" == */venv/* || "$py_cand" == */.venv/* || "$py_cand" == */virtualenv/* || "$py_cand" == */conda/* || "$py_cand" == */envs/* || "$py_cand" == */.ecs-toolchain/* || -f "$py_root/pyvenv.cfg" ]]; then
+    [ -z "$SKIPPED_VENV_PYTHON" ] && SKIPPED_VENV_PYTHON="$py_cand"
+    continue
+  fi
+  SYSTEM_PYTHON="$py_cand"
+  break
+done < <(which -a python3 2>/dev/null || true)
+
 MISSING_SYS_TOOLS=()
-command -v python3 >/dev/null 2>&1 || MISSING_SYS_TOOLS+=("python3")
+[ -n "$SYSTEM_PYTHON" ] || MISSING_SYS_TOOLS+=("python3")
 command -v make >/dev/null 2>&1 || MISSING_SYS_TOOLS+=("make")
 if ! command -v g++ >/dev/null 2>&1 && ! command -v clang++ >/dev/null 2>&1; then
   MISSING_SYS_TOOLS+=("g++")
 fi
+if [ -n "$SKIPPED_VENV_PYTHON" ] && [ -z "$SYSTEM_PYTHON" ]; then
+  log_info "Skipping virtualenv/external Python ($SKIPPED_VENV_PYTHON) so it stays untouched."
+fi
 if [ "${#MISSING_SYS_TOOLS[@]}" -gt 0 ]; then
-  log_warn "Optional native C++ tools missing (${MISSING_SYS_TOOLS[*]}). Prebuilt better-sqlite3 will be used if available."
+  log_warn "Optional native C++ tools missing (${MISSING_SYS_TOOLS[*]}). Prebuilt better-sqlite3 will be used if available (setup never modifies any Python venv)."
   if [ "$(uname -s)" = "Darwin" ]; then
     echo "  macOS hint:         xcode-select --install"
   elif command -v apt >/dev/null 2>&1; then
@@ -204,7 +220,7 @@ if [ "${#MISSING_SYS_TOOLS[@]}" -gt 0 ]; then
     echo "  Arch hint:          sudo pacman -S --needed base-devel python"
   fi
 else
-  log_ok "Native C++ build tools (python3, make, compiler) detected"
+  log_ok "Native C++ build tools (system python3, make, compiler) detected"
 fi
 
 if command -v df >/dev/null 2>&1; then
