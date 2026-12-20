@@ -791,15 +791,43 @@ if (-not (Test-Path $EnvFile)) {
 
 function Sync-EnvTool {
   param([string]$key, [string]$val, [bool]$enforceXilinxArm = $false)
-  $safeVal = if ($val) { $val } else { "" }
-  $flag = if ($enforceXilinxArm) { "1" } else { "0" }
-  $res = Invoke-External -FilePath "node" -Arguments @(
-    "-e",
-    "const fs=require('fs'), f=process.argv[1], k=process.argv[2], v=process.argv[3], strictArm=process.argv[4]==='1'; const xilArmRe=/[/\\](Xilinx|AMD|AMDDesignTools)[/\\].*[/\\](Vitis|SDK)[/\\]|[/\\](Vitis|SDK)[/\\].*[/\\]gnu[/\\]aarch32[/\\]/i; let t=fs.readFileSync(f,'utf8').replace(/\r\n/g,'\n'); const act=new RegExp('^'+k+'=(.*)$','m'), any=new RegExp('^#?\\s*'+k+'=.*$','m'); if(v){ const line=k+'=\"'+v.replace(/\\/g,'\\\\').replace(/\"/g,'\\\"')+'\"'; t=any.test(t)?t.replace(any,line):(t.trimEnd()+'\n'+line+'\n'); } else { const m=t.match(act); if(m){ const p=m[1].replace(/^[\"']|[\"']$/g,'').replace(/\\\\/g,'\\'); if(p && (!fs.existsSync(p) || (strictArm && !xilArmRe.test(p)))) { const reason=!fs.existsSync(p)?'cleared missing path':'cleared non-Xilinx toolchain'; t=t.replace(act,'# '+k+'=\"'+p+'\" # '+reason); } } } fs.writeFileSync(f,t,'utf8');",
-    $EnvFile, $key, $safeVal, $flag
-  )
-  if ($res.ExitCode -ne 0) {
-    Write-Log "WARN" "Failed updating $key in .env: $($res.Output)" Yellow
+  try {
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    $raw = [System.IO.File]::ReadAllText($EnvFile, [System.Text.Encoding]::UTF8)
+    $content = $raw -replace "`r`n", "`n"
+    $escapedKey = [regex]::Escape($key)
+    $activePattern = "(?m)^${escapedKey}=(.*)$"
+    $anyPattern = "(?m)^#?\s*${escapedKey}=.*$"
+
+    if (-not [string]::IsNullOrWhiteSpace($val)) {
+      $escapedVal = $val.Replace('\', '\\').Replace('"', '\"')
+      $newLine = "$key=`"$escapedVal`""
+      if ([regex]::IsMatch($content, $anyPattern)) {
+        $reAny = New-Object System.Text.RegularExpressions.Regex($anyPattern)
+        $content = $reAny.Replace($content, { param($m) $newLine }, 1)
+      } else {
+        $content = $content.TrimEnd("`n") + "`n" + $newLine + "`n"
+      }
+    } else {
+      $match = [regex]::Match($content, $activePattern)
+      if ($match.Success) {
+        $prev = $match.Groups[1].Value.Trim().Trim('"', "'").Replace('\\', '\')
+        if (-not [string]::IsNullOrWhiteSpace($prev)) {
+          $missing = -not (Test-Path $prev)
+          $nonXilinxArm = $enforceXilinxArm -and ($prev -notmatch $XilinxArmGccRegex)
+          if ($missing -or $nonXilinxArm) {
+            $reason = if ($missing) { "cleared missing path" } else { "cleared non-Xilinx toolchain" }
+            $commented = "# $key=`"$prev`" # $reason"
+            $reAct = New-Object System.Text.RegularExpressions.Regex($activePattern)
+            $content = $reAct.Replace($content, { param($m) $commented }, 1)
+          }
+        }
+      }
+    }
+
+    [System.IO.File]::WriteAllText($EnvFile, $content, $utf8NoBom)
+  } catch {
+    Write-Log "WARN" "Failed updating $key in .env: $($_.Exception.Message)" Yellow
   }
 }
 
