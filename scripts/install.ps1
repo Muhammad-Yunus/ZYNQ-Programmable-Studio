@@ -102,7 +102,8 @@ function Invoke-External {
   param(
     [Parameter(Mandatory=$true)][string]$FilePath,
     [string[]]$Arguments = @(),
-    [int]$TimeoutMs = 0
+    [int]$TimeoutMs = 0,
+    [hashtable]$EnvOverrides = @{}
   )
   $oldPref = $ErrorActionPreference
   $ErrorActionPreference = "Continue"
@@ -122,6 +123,11 @@ function Invoke-External {
       $psi.RedirectStandardError = $true
       $psi.UseShellExecute = $false
       $psi.CreateNoWindow = $true
+      if ($EnvOverrides -and $EnvOverrides.Count -gt 0) {
+        foreach ($ek in $EnvOverrides.Keys) {
+          $psi.EnvironmentVariables[$ek] = [string]$EnvOverrides[$ek]
+        }
+      }
       $proc = [System.Diagnostics.Process]::Start($psi)
       $outTask = $proc.StandardOutput.ReadToEndAsync()
       $errTask = $proc.StandardError.ReadToEndAsync()
@@ -718,16 +724,38 @@ $VitisExecOk  = $false
 $ArmGccExecOk = $false
 $Warnings     = New-Object System.Collections.Generic.List[string]
 
+$ProbeEnv = @{}
+if ($VivadoPath) {
+  $vivRoot = Split-Path (Split-Path $VivadoPath -Parent) -Parent
+  if (Test-Path $vivRoot) { $ProbeEnv["XILINX_VIVADO"] = $vivRoot }
+}
+if ($XsctPath -or $VitisPath) {
+  $vitBin = if ($XsctPath) { $XsctPath } else { $VitisPath }
+  $vitRoot = Split-Path (Split-Path $vitBin -Parent) -Parent
+  if (Test-Path $vitRoot) { $ProbeEnv["XILINX_VITIS"] = $vitRoot }
+}
+
 if ($VivadoPath) {
   Write-Log "INFO" "Probing Vivado CLI ($VivadoPath -version)..." Blue
-  $vivCheck = Invoke-External -FilePath $VivadoPath -Arguments @("-version") -TimeoutMs 25000
-  if ($vivCheck.ExitCode -eq 0) {
+  $vivCheck = Invoke-External -FilePath $VivadoPath -Arguments @("-version") -TimeoutMs 25000 -EnvOverrides $ProbeEnv
+  if ($vivCheck.Output) {
+    Add-Content -Path $InstallLog -Value $vivCheck.Output -Encoding UTF8
+  }
+  $banner = (($vivCheck.Output -split "`r?`n") | Where-Object { $_ -match "Vivado v" } | Select-Object -First 1)
+  if ($vivCheck.ExitCode -eq 0 -or $banner) {
     $VivadoExecOk = $true
-    $banner = (($vivCheck.Output -split "`r?`n") | Where-Object { $_ -match "Vivado v" } | Select-Object -First 1)
-    Write-Log "OK" ("Vivado verified: " + $(if ($banner) { $banner.Trim() } else { "exit 0" })) Green
+    if ($vivCheck.ExitCode -eq 0) {
+      Write-Log "OK" ("Vivado verified: " + $(if ($banner) { $banner.Trim() } else { "exit 0" })) Green
+    } else {
+      Write-Log "OK" ("Vivado verified: " + $banner.Trim() + " (note: -version exited $($vivCheck.ExitCode))") Green
+    }
   } else {
+    $detail = (($vivCheck.Output -split "`r?`n") | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -First 2) -join " | "
     $msg = "Vivado binary found ($VivadoPath), but -version check exited $($vivCheck.ExitCode)."
     Write-Log "WARN" $msg Yellow
+    if ($detail) {
+      Write-Host "  Output: $detail" -ForegroundColor DarkGray
+    }
     $Warnings.Add($msg)
   }
 }
