@@ -1754,6 +1754,12 @@ export function generateVivadoTcl(
 set proj_name "${projSafe}"
 set part_name "xc7z010clg400-1"
 
+# Use up to 4 CPU threads (child synth_1/impl_1 runs read vivado_threads.tcl)
+set_param general.maxThreads 4
+set threads_tcl [open "./vivado_threads.tcl" w]
+puts $threads_tcl "set_param general.maxThreads 4"
+close $threads_tcl
+
 create_project $proj_name ./vivado_proj -part $part_name -force
 
 # 0. Import Synthesizable Verilog RTL Sources for Custom PL Modules
@@ -1848,6 +1854,15 @@ update_compile_order -fileset sources_1
 
 validate_bd_design
 save_bd_design
+file mkdir ./build
+set bd_ok_fp [open "./build/.bd_ready" w]
+puts $bd_ok_fp "ready"
+close $bd_ok_fp
+
+set_property STEPS.SYNTH_DESIGN.TCL.PRE [file normalize ./vivado_threads.tcl] [get_runs synth_1]
+set_property STEPS.OPT_DESIGN.TCL.PRE [file normalize ./vivado_threads.tcl] [get_runs impl_1]
+catch { set_property AUTO_INCREMENTAL_CHECKPOINT 1 [get_runs synth_1] }
+catch { set_property AUTO_INCREMENTAL_CHECKPOINT 1 [get_runs impl_1] }
 
 launch_runs synth_1 -jobs 4
 wait_on_run synth_1
@@ -1867,6 +1882,10 @@ if {![file exists $gen_bit]} {
 }
 
 file mkdir ./build
+set routed_dcp "./vivado_proj/$proj_name.runs/impl_1/design_1_wrapper_routed.dcp"
+if {[file exists $routed_dcp]} {
+    catch { file copy -force $routed_dcp ./build/last_routed.dcp }
+}
 file copy -force $gen_bit ./build/${projSafe}.bit
 write_hw_platform -fixed -include_bit -force -file ./build/${projSafe}.xsa
 puts "ZYNQ Programmable Studio: Bitstream ./build/${projSafe}.bit and XSA exported successfully."
@@ -2099,7 +2118,6 @@ file mkdir ./build
 
 set xsa_abs [file normalize "./build/${projSafe}.xsa"]
 set ws_abs  [file normalize "./vitis_ws"]
-set src_abs [file normalize "./src"]
 
 setws $ws_abs
 platform create -name "ebaz4205_hw" -hw $xsa_abs -proc ps7_cortexa9_0 -os freertos10_xilinx -out $ws_abs
@@ -2112,31 +2130,22 @@ bsp config stdin "ps7_uart_1"
 bsp config stdout "ps7_uart_1"
 platform generate
 
-app create -name "${projSafe}_app" -platform "ebaz4205_hw" -domain "freertos10_xilinx_domain" -template {Empty Application(C)}
-importsources -name "${projSafe}_app" -path $src_abs
-app config -name "${projSafe}_app" -set compiler-optimization {Optimize most (-O3)}
-app config -name "${projSafe}_app" -set libraries m
-app config -name "${projSafe}_app" build-config release
-app build -name "${projSafe}_app"
-
-set built_elf "./vitis_ws/${projSafe}_app/Release/${projSafe}_app.elf"
-if {![file exists $built_elf]} {
-    error "Vitis app build completed without generating expected ELF: $built_elf"
-}
-file copy -force $built_elf "./build/ebaz_freertos.elf"
 catch { file copy -force "./vitis_ws/ebaz4205_hw/export/ebaz4205_hw/sw/ebaz4205_hw/boot/fsbl.elf" "./build/fsbl.elf" }
 
 # Generate bootgen BIF for microSD / NAND BOOT.BIN
 set bif_fp [open "./build/boot.bif" w]
 puts $bif_fp "the_ROM_image:"
 puts $bif_fp "{"
-puts $bif_fp "  \[bootloader\] ./build/fsbl.elf"
+puts $bif_fp {  [bootloader] ./build/fsbl.elf}
 puts $bif_fp "  ./build/${projSafe}.bit"
 puts $bif_fp "  ./build/ebaz_freertos.elf"
 puts $bif_fp "}"
 close $bif_fp
 
-puts "ZYNQ Programmable Studio: ELF built at ./build/ebaz_freertos.elf"
+# Note: Application compilation runs directly via Vitis arm-none-eabi-gcc against the
+# generated BSP (avoids deprecated Vitis 2025.2 xsct 'app create'/rdi_vitis hangs).
+puts "ZYNQ Programmable Studio: Vitis FreeRTOS BSP generated cleanly."
+exit 0
 `;
 }
 

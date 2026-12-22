@@ -63,6 +63,79 @@ function computeSpectrumDb(samples: number[]): number[] {
   return mags;
 }
 
+function getLogLineClassName(line: string): string {
+  const upper = line.toUpperCase();
+
+  // Warning checks (run before generic [STDERR] so Vivado/XSCT warnings stay amber)
+  if (
+    upper.includes('[WARN]') ||
+    upper.startsWith('WARNING:') ||
+    upper.includes('] WARNING:') ||
+    upper.startsWith('CRITICAL WARNING:') ||
+    upper.includes('] CRITICAL WARNING:')
+  ) {
+    return 'text-amber-700 font-medium';
+  }
+
+  // Informational stderr (e.g. ar: creating libxil.a) should not look like a failure
+  const isBenignStderr =
+    upper.includes('[STDERR]') &&
+    upper.includes(': CREATING ') &&
+    !upper.includes('ERROR');
+
+  const isRouterFailedNetsSummary = upper.includes('FAILED NETS');
+
+  // Errors (red)
+  if (
+    upper.includes('[ERROR]') ||
+    upper.includes('ERROR:') ||
+    upper.includes('FATAL') ||
+    (upper.includes(' FAILED') && !isRouterFailedNetsSummary) ||
+    upper.includes('UNDEFINED REFERENCE') ||
+    upper.includes('UNDEFINED SYMBOL') ||
+    upper.includes('INVALID COMMAND NAME') ||
+    upper.includes('SYNTAX ERROR') ||
+    upper.includes('COLLECT2.EXE: ERROR') ||
+    (upper.includes('[STDERR]') && !isBenignStderr)
+  ) {
+    return 'text-red-600 font-medium';
+  }
+
+  // Success (green)
+  if (
+    upper.includes('[OK]') ||
+    upper.includes('COMPLETED SUCCESSFULLY') ||
+    upper.includes('GENERATED SUCCESSFULLY') ||
+    upper.includes('EXPORTED SUCCESSFULLY') ||
+    upper.includes('GENERATED CLEANLY') ||
+    upper.includes('SUCCEEDED') ||
+    upper.includes('ALL CONSTRAINTS MET') ||
+    (upper.includes('0 ERRORS ENCOUNTERED') && !upper.includes('ERROR:'))
+  ) {
+    return 'text-emerald-700 font-semibold';
+  }
+
+  // Info / lifecycle / tool commands (blue)
+  if (
+    upper.includes('[INFO]') ||
+    upper.startsWith('INFO:') ||
+    upper.includes('[PREFLIGHT]') ||
+    upper.includes('[POSTFLIGHT]') ||
+    upper.includes('[TRACE]') ||
+    upper.includes('[CACHE]') ||
+    upper.includes('[BSP]') ||
+    upper.includes('[EXEC]') ||
+    upper.includes('[JTAG]') ||
+    upper.includes('[CC]') ||
+    upper.includes('[LD]')
+  ) {
+    return 'text-blue-700';
+  }
+
+  // Default plain log (gray)
+  return 'text-slate-600';
+}
+
 export default function TerminalPanel({
   activeTab,
   onChangeTab,
@@ -421,24 +494,7 @@ export default function TerminalPanel({
               </div>
             ) : (
               logs.map((line, i) => (
-                <div
-                  key={i}
-                  className={
-                    line.includes('[ERROR]') || line.includes('[STDERR]')
-                      ? 'text-red-600 font-medium'
-                      : line.includes('[WARN]')
-                      ? 'text-amber-700 font-medium'
-                      : line.includes('[OK]')
-                      ? 'text-emerald-700 font-semibold'
-                      : line.includes('[PREFLIGHT]') ||
-                        line.includes('[POSTFLIGHT]') ||
-                        line.includes('[TRACE]')
-                      ? 'text-indigo-700'
-                      : line.includes('[EXEC]') || line.includes('[JTAG]') || line.includes('[INFO]')
-                      ? 'text-slate-900 font-medium'
-                      : 'text-slate-700'
-                  }
-                >
+                <div key={i} className={getLogLineClassName(line)}>
                   {line}
                 </div>
               ))
@@ -447,9 +503,11 @@ export default function TerminalPanel({
         )}
 
         {activeTab === 'output' && (
-          <div className="p-3 font-mono text-[11.5px] leading-[1.55] text-slate-700 space-y-0.5">
+          <div className="p-3 font-mono text-[11.5px] leading-[1.55] text-slate-600 space-y-0.5">
             {outputNotes.map((line, i) => (
-              <div key={i}>{line}</div>
+              <div key={i} className={getLogLineClassName(line)}>
+                {line}
+              </div>
             ))}
           </div>
         )}

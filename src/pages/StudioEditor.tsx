@@ -5,6 +5,7 @@ import {
   ChevronDown16Regular,
   ChevronUp16Regular,
   Code16Regular,
+  History16Regular,
 } from '@fluentui/react-icons';
 import { api } from '../api/client';
 import BlockLibraryDrawer from '../components/BlockLibraryDrawer';
@@ -15,6 +16,7 @@ import SchematicCanvas from '../components/SchematicCanvas';
 import StudioShell, { type RailSection, type ViewMode } from '../components/StudioShell';
 import TargetSettingsPanel from '../components/TargetSettingsPanel';
 import TerminalPanel, { type TerminalTab } from '../components/TerminalPanel';
+import VersionHistoryPanel from '../components/VersionHistoryPanel';
 import { createNodeFromLibrary, type BlockLibraryItem } from '../shared/blockTemplates';
 import { buildDefaultPinsForNode } from '../shared/ioPinSpecs';
 import type {
@@ -22,11 +24,33 @@ import type {
   CodegenBundle,
   PinMapping,
   ProjectRecord,
+  ProjectVersionRecord,
   SchematicEdge,
   SchematicNode,
 } from '../shared/types';
 
-type RightPanelTab = 'pinout' | 'properties' | 'code' | 'settings';
+type RightPanelTab = 'pinout' | 'properties' | 'code' | 'settings' | 'versions';
+
+interface EditorSnapshot {
+  nodes: SchematicNode[];
+  edges: SchematicEdge[];
+  pins: PinMapping[];
+}
+
+const MAX_UNDO_HISTORY = 60;
+const COALESCE_WINDOW_MS = 700;
+
+function cloneSnapshot(
+  nodes: SchematicNode[],
+  edges: SchematicEdge[],
+  pins: PinMapping[]
+): EditorSnapshot {
+  return {
+    nodes: JSON.parse(JSON.stringify(nodes)) as SchematicNode[],
+    edges: JSON.parse(JSON.stringify(edges)) as SchematicEdge[],
+    pins: JSON.parse(JSON.stringify(pins)) as PinMapping[],
+  };
+}
 
 export default function StudioEditor() {
   const { id } = useParams<{ id: string }>();
@@ -40,8 +64,13 @@ export default function StudioEditor() {
   const [edges, setEdges] = useState<SchematicEdge[]>([]);
   const [pins, setPins] = useState<PinMapping[]>([]);
   const [builds, setBuilds] = useState<BuildRunRecord[]>([]);
+  const [versions, setVersions] = useState<ProjectVersionRecord[]>([]);
+  const [versionsLoading, setVersionsLoading] = useState(false);
+  const [versionsError, setVersionsError] = useState<string | null>(null);
+  const [focusSaveVersionSeq, setFocusSaveVersionSeq] = useState(0);
   const [codegen, setCodegen] = useState<CodegenBundle | null>(null);
   const [loading, setLoading] = useState(true);
+  const [historyCounts, setHistoryCounts] = useState({ undo: 0, redo: 0 });
 
   const [viewMode, setViewMode] = useState<ViewMode>('split');
   const [rightTab, setRightTab] = useState<RightPanelTab>('code');
@@ -59,6 +88,9 @@ export default function StudioEditor() {
   const [buildLogs, setBuildLogs] = useState<string[]>([]);
   const [outputNotes, setOutputNotes] = useState<string[]>([]);
   const [isBuildRunning, setIsBuildRunning] = useState(false);
+  const [activeBuildStage, setActiveBuildStage] = useState<
+    'vivado' | 'vitis' | 'jtag_pl' | 'jtag_all' | null
+  >(null);
   const [serialConnected, setSerialConnected] = useState(false);
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
   const [rightWidth, setRightWidth] = useState(540);
@@ -68,6 +100,30 @@ export default function StudioEditor() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const resizeStartRef = useRef({ startX: 0, startWidth: 540 });
   const graphSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const historyRef = useRef<{ past: EditorSnapshot[]; future: EditorSnapshot[] }>({
+    past: [],
+    future: [],
+  });
+  const lastCoalesceAtRef = useRef<number>(0);
+  const latestStateRef = useRef<EditorSnapshot>({ nodes: [], edges: [], pins: [] });
+  const syncQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const applySeqRef = useRef(0);
+  const inFlightSavesRef = useRef(0);
+
+  useEffect(() => {
+    latestStateRef.current = { nodes, edges, pins };
+  }, [nodes, edges, pins]);
+
+  useEffect(() => {
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (graphSaveTimerRef.current !== null || inFlightSavesRef.current > 0) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, []);
 
   useEffect(() => {
     if (!isResizingRight) return;
@@ -108,197 +164,14 @@ export default function StudioEditor() {
     }
   }, [searchParams]);
 
-  const loadWorkspace = useCallback(async () => {
-    if (!projectId) return;
-    setLoading(true);
-    try {
-      const [detail, list] = await Promise.all([
-        api.getProject(projectId),
-        api.listProjects(),
-      ]);
-      setProject(detail.project);
-      setNodes(detail.nodes);
-      setEdges(detail.edges);
-      setPins(detail.pins);
-      setBuilds(detail.builds);
-      setCodegen(detail.codegen);
-      setAllProjects(list);
-
-      const defaultSel =
-        detail.nodes.find((n) => n.type === 'dma_controller') || detail.nodes[0] || null;
-      setSelectedNodeId(defaultSel?.id ?? null);
-
-      if (detail.builds[0]?.logsText) {
-        setBuildLogs(detail.builds[0].logsText.split('\n'));
-      } else {
-        setBuildLogs([]);
-      }
-      setOutputNotes([
-        `[${new Date().toLocaleTimeString()}] Loaded ${detail.project.name} (${detail.nodes.length} blocks, ${detail.edges.length} nets, ${detail.pins.length} EBAZ4205 pins).`,
-      ]);
-    } finally {
-      setLoading(false);
-    }
-  }, [projectId]);
-
-  useEffect(() => {
-    void loadWorkspace();
-    return () => {
-      eventSourceRef.current?.close();
-    };
-  }, [loadWorkspace]);
-
-  useEffect(() => {
-    return () => {
-      if (graphSaveTimerRef.current) clearTimeout(graphSaveTimerRef.current);
-    };
-  }, []);
-
-  const persistGraph = useCallback(
-    async (nextNodes: SchematicNode[], nextEdges: SchematicEdge[]) => {
-      if (!projectId) return;
-      if (graphSaveTimerRef.current) {
-        clearTimeout(graphSaveTimerRef.current);
-        graphSaveTimerRef.current = null;
-      }
-      const res = await api.saveGraph(projectId, nextNodes, nextEdges);
-      setCodegen(res.codegen);
-    },
-    [projectId]
-  );
-
-  const schedulePersistGraph = useCallback(
-    (nextNodes: SchematicNode[], nextEdges: SchematicEdge[]) => {
-      if (!projectId) return;
-      if (graphSaveTimerRef.current) clearTimeout(graphSaveTimerRef.current);
-      graphSaveTimerRef.current = setTimeout(() => {
-        graphSaveTimerRef.current = null;
-        void api.saveGraph(projectId, nextNodes, nextEdges).then((res) => {
-          setCodegen(res.codegen);
-        });
-      }, 280);
-    },
-    [projectId]
-  );
-
-  const handleSavePins = useCallback(
-    async (nextPins: PinMapping[]) => {
-      const res = await api.savePins(projectId, nextPins);
-      setPins(res.pins);
-      setCodegen(res.codegen);
-      setOutputNotes((prev) => [
-        ...prev,
-        `[${new Date().toLocaleTimeString()}] Updated EBAZ4205 XDC constraints (${res.pins.length} active pins).`,
-      ]);
-    },
-    [projectId]
-  );
-
-  const handleNodesChange = useCallback(
-    (nextNodes: SchematicNode[], shouldPersist: boolean) => {
-      setNodes(nextNodes);
-      if (shouldPersist) {
-        const nodeIds = new Set(nextNodes.map((n) => n.id));
-        const validEdges = edges.filter(
-          (ed) => nodeIds.has(ed.source) && nodeIds.has(ed.target)
-        );
-        if (validEdges.length !== edges.length) {
-          setEdges(validEdges);
-        }
-        const remainingPins = pins.filter(
-          (p) => p.nodeId === 'board_io' || nodeIds.has(p.nodeId)
-        );
-        const pinsRemoved = remainingPins.length !== pins.length;
-        if (pinsRemoved) {
-          setPins(remainingPins);
-        }
-        void persistGraph(nextNodes, validEdges).then(() => {
-          if (pinsRemoved) {
-            return handleSavePins(remainingPins);
-          }
-          return undefined;
-        });
-      }
-    },
-    [edges, handleSavePins, persistGraph, pins]
-  );
-
-  const handleEdgesChange = useCallback(
-    (nextEdges: SchematicEdge[]) => {
-      setEdges(nextEdges);
-      void persistGraph(nodes, nextEdges);
-    },
-    [nodes, persistGraph]
-  );
-
-  const handleAddBlock = useCallback(
-    (item: BlockLibraryItem, x?: number, y?: number) => {
-      const posX = x ?? 180 + (nodes.length % 4) * 48;
-      const posY = y ?? 120 + (nodes.length % 3) * 48;
-      const newNode = createNodeFromLibrary(item, nodes, posX, posY);
-      const nextNodes = [...nodes, newNode];
-      const newNodePins = buildDefaultPinsForNode(newNode, pins, projectId, nextNodes);
-      const nextPins = newNodePins.length > 0 ? [...pins, ...newNodePins] : pins;
-      setNodes(nextNodes);
-      if (newNodePins.length > 0) {
-        setPins(nextPins);
-      }
-      setSelectedNodeId(newNode.id);
-      void persistGraph(nextNodes, edges).then(() => {
-        if (newNodePins.length > 0) {
-          return handleSavePins(nextPins);
-        }
-        return undefined;
-      });
-      setOutputNotes((prev) => [
-        ...prev,
-        `[${new Date().toLocaleTimeString()}] Added ${newNode.label} (${newNode.instanceName})${
-          newNodePins.length > 0 ? ` with ${newNodePins.length} EBAZ4205 pin(s)` : ''
-        } to schematic.`,
-      ]);
-    },
-    [edges, handleSavePins, nodes, persistGraph, pins, projectId]
-  );
-
-  const handleUpdateSelectedNode = useCallback(
-    (updated: SchematicNode) => {
-      const nextNodes = nodes.map((n) => (n.id === updated.id ? updated : n));
-      const validPinIds = new Set(updated.pins.map((p) => p.id));
-      const nextEdges = edges.filter((e) => {
-        if (e.source === updated.id && !validPinIds.has(e.sourceHandle)) return false;
-        if (e.target === updated.id && !validPinIds.has(e.targetHandle)) return false;
-        return true;
-      });
-      setNodes(nextNodes);
-      if (nextEdges.length !== edges.length) {
-        setEdges(nextEdges);
-      }
-      schedulePersistGraph(nextNodes, nextEdges);
-    },
-    [edges, nodes, schedulePersistGraph]
-  );
-
-  const handleSaveNodePins = useCallback(
-    async (nodeId: string, nextNodePins: PinMapping[]) => {
-      const claimedPhys = new Set(
-        nextNodePins
-          .filter((p) => !/^MIO/i.test(p.ebazPin))
-          .map((p) => p.ebazPin.toUpperCase())
-      );
-      const otherPins = pins.filter(
-        (p) =>
-          p.nodeId !== nodeId &&
-          (/^MIO/i.test(p.ebazPin) || !claimedPhys.has(p.ebazPin.toUpperCase()))
-      );
-      await handleSavePins([...otherPins, ...nextNodePins]);
-    },
-    [handleSavePins, pins]
-  );
-
   const streamBuildLogs = useCallback(
-    (buildId: number) => {
+    (
+      buildId: number,
+      stage: 'vivado' | 'vitis' | 'jtag_pl' | 'jtag_all'
+    ) => {
       eventSourceRef.current?.close();
       setIsBuildRunning(true);
+      setActiveBuildStage(stage);
       setBuildLogs([]);
       setTerminalTab('build');
       setTerminalCollapsed(false);
@@ -315,6 +188,7 @@ export default function StudioEditor() {
           if (payload.done) {
             es.close();
             setIsBuildRunning(false);
+            setActiveBuildStage(null);
             void api.getProject(projectId).then((d) => {
               setProject(d.project);
               setBuilds(d.builds);
@@ -329,26 +203,604 @@ export default function StudioEditor() {
       es.onerror = () => {
         es.close();
         setIsBuildRunning(false);
+        setActiveBuildStage(null);
       };
     },
     [projectId]
   );
 
+  const syncHistoryCounts = useCallback(() => {
+    setHistoryCounts({
+      undo: historyRef.current.past.length,
+      redo: historyRef.current.future.length,
+    });
+  }, []);
+
+  const resetHistory = useCallback(() => {
+    historyRef.current = { past: [], future: [] };
+    lastCoalesceAtRef.current = 0;
+    syncHistoryCounts();
+  }, [syncHistoryCounts]);
+
+  const pushHistory = useCallback(
+    (coalesce = false) => {
+      const now = Date.now();
+      if (coalesce && now - lastCoalesceAtRef.current < COALESCE_WINDOW_MS) {
+        return;
+      }
+      lastCoalesceAtRef.current = coalesce ? now : 0;
+      const cur = latestStateRef.current;
+      const snap = cloneSnapshot(cur.nodes, cur.edges, cur.pins);
+      const past = historyRef.current.past;
+      past.push(snap);
+      if (past.length > MAX_UNDO_HISTORY) {
+        past.splice(0, past.length - MAX_UNDO_HISTORY);
+      }
+      historyRef.current.future = [];
+      syncHistoryCounts();
+    },
+    [syncHistoryCounts]
+  );
+
+  const reportOutputError = useCallback((context: string, err: unknown) => {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error(`[StudioEditor] ${context}:`, err);
+    setOutputNotes((prev) => [
+      ...prev,
+      `[${new Date().toLocaleTimeString()}] [ERROR] ${context}: ${msg}`,
+    ]);
+    setTerminalTab('output');
+    setTerminalCollapsed(false);
+  }, []);
+
+  const pushSnapshotDirect = useCallback(
+    (snap: EditorSnapshot) => {
+      const past = historyRef.current.past;
+      past.push(snap);
+      if (past.length > MAX_UNDO_HISTORY) {
+        past.splice(0, past.length - MAX_UNDO_HISTORY);
+      }
+      historyRef.current.future = [];
+      lastCoalesceAtRef.current = 0;
+      syncHistoryCounts();
+    },
+    [syncHistoryCounts]
+  );
+
+  const enqueueSync = useCallback(<T,>(task: () => Promise<T>): Promise<T> => {
+    inFlightSavesRef.current += 1;
+    const run = syncQueueRef.current.then(task, task);
+    syncQueueRef.current = run.then(
+      () => {
+        inFlightSavesRef.current = Math.max(0, inFlightSavesRef.current - 1);
+      },
+      () => {
+        inFlightSavesRef.current = Math.max(0, inFlightSavesRef.current - 1);
+      }
+    );
+    return run;
+  }, []);
+
+  const refreshVersions = useCallback(async () => {
+    if (!projectId) return;
+    setVersionsLoading(true);
+    try {
+      const list = await api.listVersions(projectId);
+      setVersions(list);
+      setVersionsError(null);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setVersionsError(msg);
+      console.error('[StudioEditor] Failed to refresh versions:', err);
+    } finally {
+      setVersionsLoading(false);
+    }
+  }, [projectId]);
+
+  const loadWorkspace = useCallback(async () => {
+    if (!projectId) return;
+    if (graphSaveTimerRef.current) {
+      clearTimeout(graphSaveTimerRef.current);
+      graphSaveTimerRef.current = null;
+    }
+    setLoading(true);
+    setVersionsLoading(true);
+    setVersionsError(null);
+    try {
+      const [detail, list, versionResult] = await Promise.all([
+        api.getProject(projectId),
+        api.listProjects(),
+        api
+          .listVersions(projectId)
+          .then((items) => ({ items, error: null as string | null }))
+          .catch((err: unknown) => ({
+            items: [] as ProjectVersionRecord[],
+            error: err instanceof Error ? err.message : String(err),
+          })),
+      ]);
+      setProject(detail.project);
+      setNodes(detail.nodes);
+      setEdges(detail.edges);
+      setPins(detail.pins);
+      latestStateRef.current = cloneSnapshot(detail.nodes, detail.edges, detail.pins);
+      setBuilds(detail.builds);
+      setCodegen(detail.codegen);
+      setAllProjects(list);
+      setVersions(versionResult.items);
+      setVersionsError(versionResult.error);
+      resetHistory();
+
+      const defaultSel =
+        detail.nodes.find((n) => n.type === 'dma_controller') || detail.nodes[0] || null;
+      setSelectedNodeId(defaultSel?.id ?? null);
+
+      if (detail.builds[0]?.logsText) {
+        setBuildLogs(detail.builds[0].logsText.split('\n'));
+      } else {
+        setBuildLogs([]);
+      }
+      const runningBuild = detail.builds.find((b) => b.status === 'running');
+      if (runningBuild) {
+        const inferredStage: 'vivado' | 'vitis' | 'jtag_pl' | 'jtag_all' =
+          runningBuild.stage === 'vivado_bitstream'
+            ? 'vivado'
+            : runningBuild.stage === 'vitis_elf'
+            ? 'vitis'
+            : 'jtag_all';
+        streamBuildLogs(runningBuild.id, inferredStage);
+      }
+      setOutputNotes([
+        `[${new Date().toLocaleTimeString()}] Loaded ${detail.project.name} (${detail.nodes.length} blocks, ${detail.edges.length} nets, ${detail.pins.length} EBAZ4205 pins).`,
+      ]);
+    } finally {
+      setLoading(false);
+      setVersionsLoading(false);
+    }
+  }, [projectId, resetHistory, streamBuildLogs]);
+
+  useEffect(() => {
+    void loadWorkspace();
+    return () => {
+      eventSourceRef.current?.close();
+    };
+  }, [loadWorkspace]);
+
+  useEffect(() => {
+    return () => {
+      if (graphSaveTimerRef.current) clearTimeout(graphSaveTimerRef.current);
+    };
+  }, []);
+
+  const persistGraph = useCallback(
+    (nextNodes: SchematicNode[], nextEdges: SchematicEdge[]) => {
+      if (!projectId) return Promise.resolve();
+      if (graphSaveTimerRef.current) {
+        clearTimeout(graphSaveTimerRef.current);
+        graphSaveTimerRef.current = null;
+      }
+      const seq = ++applySeqRef.current;
+      return enqueueSync(async () => {
+        const res = await api.saveGraph(projectId, nextNodes, nextEdges);
+        if (seq === applySeqRef.current) {
+          setCodegen(res.codegen);
+        }
+      });
+    },
+    [enqueueSync, projectId]
+  );
+
+  const schedulePersistGraph = useCallback(
+    (nextNodes: SchematicNode[], nextEdges: SchematicEdge[]) => {
+      if (!projectId) return;
+      if (graphSaveTimerRef.current) clearTimeout(graphSaveTimerRef.current);
+      graphSaveTimerRef.current = setTimeout(() => {
+        graphSaveTimerRef.current = null;
+        void persistGraph(nextNodes, nextEdges).catch((err) => {
+          reportOutputError('Auto-save schematic', err);
+        });
+      }, 280);
+    },
+    [persistGraph, projectId, reportOutputError]
+  );
+
+  const handleSavePins = useCallback(
+    async (nextPins: PinMapping[], recordUndo = true) => {
+      if (recordUndo) {
+        pushHistory(false);
+      }
+      const seq = ++applySeqRef.current;
+      await enqueueSync(async () => {
+        const res = await api.savePins(projectId, nextPins);
+        latestStateRef.current = cloneSnapshot(
+          latestStateRef.current.nodes,
+          latestStateRef.current.edges,
+          res.pins
+        );
+        setPins(res.pins);
+        if (seq === applySeqRef.current) {
+          setCodegen(res.codegen);
+        }
+        setOutputNotes((prev) => [
+          ...prev,
+          `[${new Date().toLocaleTimeString()}] Updated EBAZ4205 XDC constraints (${res.pins.length} active pins).`,
+        ]);
+      });
+    },
+    [enqueueSync, projectId, pushHistory]
+  );
+
+  const applySnapshot = useCallback(
+    async (snap: EditorSnapshot, label: string) => {
+      if (graphSaveTimerRef.current) {
+        clearTimeout(graphSaveTimerRef.current);
+        graphSaveTimerRef.current = null;
+      }
+      lastCoalesceAtRef.current = 0;
+
+      const curPinsKey = JSON.stringify(latestStateRef.current.pins);
+      const nextPinsKey = JSON.stringify(snap.pins);
+      const pinsChanged = curPinsKey !== nextPinsKey;
+
+      latestStateRef.current = cloneSnapshot(snap.nodes, snap.edges, snap.pins);
+      setNodes(snap.nodes);
+      setEdges(snap.edges);
+      if (pinsChanged) {
+        setPins(snap.pins);
+      }
+
+      setSelectedNodeId((prev) =>
+        prev && snap.nodes.some((n) => n.id === prev) ? prev : null
+      );
+      setSelectedEdgeId((prev) =>
+        prev && snap.edges.some((ed) => ed.id === prev) ? prev : null
+      );
+
+      const seq = ++applySeqRef.current;
+      try {
+        await enqueueSync(async () => {
+          const graphRes = await api.saveGraph(projectId, snap.nodes, snap.edges);
+          if (pinsChanged) {
+            const pinRes = await api.savePins(projectId, snap.pins);
+            if (seq === applySeqRef.current) {
+              latestStateRef.current = cloneSnapshot(snap.nodes, snap.edges, pinRes.pins);
+              setPins(pinRes.pins);
+              setCodegen(pinRes.codegen);
+            }
+          } else if (seq === applySeqRef.current) {
+            setCodegen(graphRes.codegen);
+          }
+        });
+        setOutputNotes((prev) => [
+          ...prev,
+          `[${new Date().toLocaleTimeString()}] ${label} (${snap.nodes.length} blocks, ${snap.edges.length} nets, ${snap.pins.length} pins).`,
+        ]);
+      } catch (err) {
+        reportOutputError(`${label} sync failed`, err);
+      }
+    },
+    [enqueueSync, projectId, reportOutputError]
+  );
+
+  const handleUndo = useCallback(() => {
+    const past = historyRef.current.past;
+    if (past.length === 0) return;
+    const target = past.pop()!;
+    const cur = latestStateRef.current;
+    historyRef.current.future.push(cloneSnapshot(cur.nodes, cur.edges, cur.pins));
+    syncHistoryCounts();
+    void applySnapshot(target, 'Undo');
+  }, [applySnapshot, syncHistoryCounts]);
+
+  const handleRedo = useCallback(() => {
+    const future = historyRef.current.future;
+    if (future.length === 0) return;
+    const target = future.pop()!;
+    const cur = latestStateRef.current;
+    historyRef.current.past.push(cloneSnapshot(cur.nodes, cur.edges, cur.pins));
+    syncHistoryCounts();
+    void applySnapshot(target, 'Redo');
+  }, [applySnapshot, syncHistoryCounts]);
+
+  const openSaveVersionPanel = useCallback(() => {
+    if (viewMode === 'code') {
+      setViewMode('split');
+    }
+    setRightTab('versions');
+    setFocusSaveVersionSeq((n) => n + 1);
+  }, [viewMode]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey;
+      if (!mod) return;
+
+      const key = e.key.toLowerCase();
+      if (key === 's') {
+        e.preventDefault();
+        openSaveVersionPanel();
+        return;
+      }
+
+      const active = document.activeElement as HTMLElement | null;
+      const tag = active?.tagName;
+      if (
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        active?.isContentEditable
+      ) {
+        return;
+      }
+
+      if (key === 'z' && !e.shiftKey) {
+        e.preventDefault();
+        handleUndo();
+      } else if ((key === 'z' && e.shiftKey) || key === 'y') {
+        e.preventDefault();
+        handleRedo();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleRedo, handleUndo, openSaveVersionPanel]);
+
+  const handleNodesChange = useCallback(
+    (
+      nextNodes: SchematicNode[],
+      shouldPersist: boolean,
+      prevNodesSnapshot?: SchematicNode[]
+    ) => {
+      const cur = latestStateRef.current;
+      if (shouldPersist) {
+        const baseNodes = prevNodesSnapshot ?? cur.nodes;
+        pushSnapshotDirect(cloneSnapshot(baseNodes, cur.edges, cur.pins));
+      }
+      latestStateRef.current = { ...cur, nodes: nextNodes };
+      setNodes(nextNodes);
+      if (shouldPersist) {
+        const nodeIds = new Set(nextNodes.map((n) => n.id));
+        const validEdges = cur.edges.filter(
+          (ed) => nodeIds.has(ed.source) && nodeIds.has(ed.target)
+        );
+        if (validEdges.length !== cur.edges.length) {
+          setEdges(validEdges);
+        }
+        const remainingPins = cur.pins.filter(
+          (p) => p.nodeId === 'board_io' || nodeIds.has(p.nodeId)
+        );
+        const pinsRemoved = remainingPins.length !== cur.pins.length;
+        if (pinsRemoved) {
+          setPins(remainingPins);
+        }
+        latestStateRef.current = {
+          nodes: nextNodes,
+          edges: validEdges,
+          pins: remainingPins,
+        };
+        void persistGraph(nextNodes, validEdges)
+          .then(() => {
+            if (pinsRemoved) {
+              return handleSavePins(remainingPins, false);
+            }
+            return undefined;
+          })
+          .catch((err) => {
+            reportOutputError('Save schematic layout', err);
+          });
+      }
+    },
+    [handleSavePins, persistGraph, pushSnapshotDirect, reportOutputError]
+  );
+
+  const handleEdgesChange = useCallback(
+    (nextEdges: SchematicEdge[]) => {
+      const cur = latestStateRef.current;
+      pushHistory(false);
+      latestStateRef.current = { ...cur, edges: nextEdges };
+      setEdges(nextEdges);
+      void persistGraph(cur.nodes, nextEdges).catch((err) => {
+        reportOutputError('Save wire connections', err);
+      });
+    },
+    [persistGraph, pushHistory, reportOutputError]
+  );
+
+  const handleAddBlock = useCallback(
+    (item: BlockLibraryItem, x?: number, y?: number) => {
+      const cur = latestStateRef.current;
+      pushHistory(false);
+      const posX = x ?? 180 + (cur.nodes.length % 4) * 48;
+      const posY = y ?? 120 + (cur.nodes.length % 3) * 48;
+      const newNode = createNodeFromLibrary(item, cur.nodes, posX, posY);
+      const nextNodes = [...cur.nodes, newNode];
+      const newNodePins = buildDefaultPinsForNode(newNode, cur.pins, projectId, nextNodes);
+      const nextPins = newNodePins.length > 0 ? [...cur.pins, ...newNodePins] : cur.pins;
+      latestStateRef.current = { nodes: nextNodes, edges: cur.edges, pins: nextPins };
+      setNodes(nextNodes);
+      if (newNodePins.length > 0) {
+        setPins(nextPins);
+      }
+      setSelectedNodeId(newNode.id);
+      void persistGraph(nextNodes, cur.edges)
+        .then(() => {
+          if (newNodePins.length > 0) {
+            return handleSavePins(nextPins, false);
+          }
+          return undefined;
+        })
+        .catch((err) => {
+          reportOutputError(`Add block "${newNode.label}"`, err);
+        });
+      setOutputNotes((prev) => [
+        ...prev,
+        `[${new Date().toLocaleTimeString()}] Added ${newNode.label} (${newNode.instanceName})${
+          newNodePins.length > 0 ? ` with ${newNodePins.length} EBAZ4205 pin(s)` : ''
+        } to schematic.`,
+      ]);
+    },
+    [handleSavePins, persistGraph, projectId, pushHistory, reportOutputError]
+  );
+
+  const handleUpdateSelectedNode = useCallback(
+    (updated: SchematicNode) => {
+      const cur = latestStateRef.current;
+      pushHistory(true);
+      const nextNodes = cur.nodes.map((n) => (n.id === updated.id ? updated : n));
+      const validPinIds = new Set(updated.pins.map((p) => p.id));
+      const nextEdges = cur.edges.filter((e) => {
+        if (e.source === updated.id && !validPinIds.has(e.sourceHandle)) return false;
+        if (e.target === updated.id && !validPinIds.has(e.targetHandle)) return false;
+        return true;
+      });
+      latestStateRef.current = { ...cur, nodes: nextNodes, edges: nextEdges };
+      setNodes(nextNodes);
+      if (nextEdges.length !== cur.edges.length) {
+        setEdges(nextEdges);
+      }
+      schedulePersistGraph(nextNodes, nextEdges);
+    },
+    [pushHistory, schedulePersistGraph]
+  );
+
+  const handleSaveNodePins = useCallback(
+    async (nodeId: string, nextNodePins: PinMapping[]) => {
+      const curPins = latestStateRef.current.pins;
+      const claimedPhys = new Set(
+        nextNodePins
+          .filter((p) => !/^MIO/i.test(p.ebazPin))
+          .map((p) => p.ebazPin.toUpperCase())
+      );
+      const otherPins = curPins.filter(
+        (p) =>
+          p.nodeId !== nodeId &&
+          (/^MIO/i.test(p.ebazPin) || !claimedPhys.has(p.ebazPin.toUpperCase()))
+      );
+      await handleSavePins([...otherPins, ...nextNodePins]);
+    },
+    [handleSavePins]
+  );
+
+  const handleSaveVersion = useCallback(
+    async (label: string, note: string) => {
+      if (graphSaveTimerRef.current) {
+        clearTimeout(graphSaveTimerRef.current);
+        graphSaveTimerRef.current = null;
+        const cur = latestStateRef.current;
+        await enqueueSync(async () => {
+          const res = await api.saveGraph(projectId, cur.nodes, cur.edges);
+          setCodegen(res.codegen);
+        });
+      }
+      const created = await enqueueSync(() => api.createVersion(projectId, label, note));
+      setVersions((prev) => [created, ...prev]);
+      setVersionsError(null);
+      setOutputNotes((prev) => [
+        ...prev,
+        `[${new Date().toLocaleTimeString()}] Saved version #${created.id}: "${created.label}" (${created.blockCount} blocks, ${created.netCount} nets, ${created.pinCount} pins).`,
+      ]);
+    },
+    [enqueueSync, projectId]
+  );
+
+  const handleRestoreVersion = useCallback(
+    async (version: ProjectVersionRecord) => {
+      if (graphSaveTimerRef.current) {
+        clearTimeout(graphSaveTimerRef.current);
+        graphSaveTimerRef.current = null;
+      }
+      const prevSnap = cloneSnapshot(
+        latestStateRef.current.nodes,
+        latestStateRef.current.edges,
+        latestStateRef.current.pins
+      );
+      const seq = ++applySeqRef.current;
+      const res = await enqueueSync(() => api.restoreVersion(projectId, version.id, true));
+      pushSnapshotDirect(prevSnap);
+      setProject(res.project);
+      setNodes(res.nodes);
+      setEdges(res.edges);
+      setPins(res.pins);
+      if (seq === applySeqRef.current) {
+        setCodegen(res.codegen);
+      }
+      latestStateRef.current = cloneSnapshot(res.nodes, res.edges, res.pins);
+      setSelectedNodeId((prev) =>
+        prev && res.nodes.some((n) => n.id === prev) ? prev : res.nodes[0]?.id ?? null
+      );
+      setSelectedEdgeId((prev) =>
+        prev && res.edges.some((ed) => ed.id === prev) ? prev : null
+      );
+      await refreshVersions();
+      setOutputNotes((prev) => [
+        ...prev,
+        `[${new Date().toLocaleTimeString()}] Restored version #${version.id}: "${version.label}"${
+          res.backupVersion ? ` (previous state backed up as #${res.backupVersion.id})` : ''
+        }.`,
+      ]);
+    },
+    [enqueueSync, projectId, pushSnapshotDirect, refreshVersions]
+  );
+
+  const handleDeleteVersion = useCallback(
+    async (version: ProjectVersionRecord) => {
+      await api.deleteVersion(projectId, version.id);
+      setVersions((prev) => prev.filter((v) => v.id !== version.id));
+    },
+    [projectId]
+  );
+
+  const reportActionError = useCallback((label: string, err: unknown) => {
+    const msg = err instanceof Error ? err.message : String(err);
+    setBuildLogs((prev) => [...prev, `[ERROR] ${label}: ${msg}`]);
+    setTerminalTab('build');
+    setTerminalCollapsed(false);
+  }, []);
+
+  const flushPendingGraphSave = useCallback(async () => {
+    if (graphSaveTimerRef.current) {
+      clearTimeout(graphSaveTimerRef.current);
+      graphSaveTimerRef.current = null;
+      const cur = latestStateRef.current;
+      await enqueueSync(async () => {
+        const res = await api.saveGraph(projectId, cur.nodes, cur.edges);
+        setCodegen(res.codegen);
+      });
+    } else if (inFlightSavesRef.current > 0) {
+      await syncQueueRef.current;
+    }
+  }, [enqueueSync, projectId]);
+
   const handleRunVivado = async () => {
-    const res = await api.triggerVivadoBuild(projectId);
-    streamBuildLogs(res.buildId);
+    try {
+      await flushPendingGraphSave();
+      const res = await api.triggerVivadoBuild(projectId);
+      streamBuildLogs(res.buildId, 'vivado');
+      void refreshVersions();
+    } catch (err) {
+      reportActionError('Vivado Bitstream', err);
+    }
   };
 
   const handleRunVitis = async () => {
-    const res = await api.triggerVitisBuild(projectId);
-    streamBuildLogs(res.buildId);
+    try {
+      await flushPendingGraphSave();
+      const res = await api.triggerVitisBuild(projectId);
+      streamBuildLogs(res.buildId, 'vitis');
+      void refreshVersions();
+    } catch (err) {
+      reportActionError('Build (C/C++ SDK)', err);
+    }
   };
 
   const handleFlash = async (
     transport: 'jtag_pl' | 'jtag_all' | 'jtag' | 'ssh' | 'uart' | 'both' = 'jtag_all'
   ) => {
-    const res = await api.triggerFlash(projectId, transport);
-    streamBuildLogs(res.buildId);
+    try {
+      const res = await api.triggerFlash(projectId, transport);
+      streamBuildLogs(res.buildId, transport === 'jtag_pl' ? 'jtag_pl' : 'jtag_all');
+    } catch (err) {
+      reportActionError(transport === 'jtag_pl' ? 'Program PL (JTAG)' : 'Deploy & Run (JTAG)', err);
+    }
   };
 
   const handleUploadBitOrHwh = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -382,9 +834,26 @@ export default function StudioEditor() {
     }
 
     try {
-      const res = await api.importHwh(projectId, file.name, textContent, base64Content);
+      await flushPendingGraphSave();
+      const prevSnap = cloneSnapshot(
+        latestStateRef.current.nodes,
+        latestStateRef.current.edges,
+        latestStateRef.current.pins
+      );
+      const seq = ++applySeqRef.current;
+      const res = await enqueueSync(() =>
+        api.importHwh(projectId, file.name, textContent, base64Content)
+      );
+      pushSnapshotDirect(prevSnap);
       setNodes(res.nodes);
-      setCodegen(res.codegen);
+      latestStateRef.current = cloneSnapshot(
+        res.nodes,
+        latestStateRef.current.edges,
+        latestStateRef.current.pins
+      );
+      if (seq === applySeqRef.current) {
+        setCodegen(res.codegen);
+      }
       if (res.project) setProject(res.project);
       setSelectedNodeId(res.importedNode.id);
       setOutputNotes((prev) => [
@@ -392,10 +861,7 @@ export default function StudioEditor() {
         `[${new Date().toLocaleTimeString()}] Imported ${file.name}${res.savedArtifactPath ? ` -> saved to ${res.savedArtifactPath}` : ''} (${res.detectedModules.length || 1} module(s): ${res.detectedModules.slice(0, 3).join(', ')}) -> added ${res.importedNode.label}.`,
       ]);
     } catch (err) {
-      setOutputNotes((prev) => [
-        ...prev,
-        `[${new Date().toLocaleTimeString()}] [ERROR] Import failed: ${(err as Error).message}`,
-      ]);
+      reportOutputError(`Import ${file.name} failed`, err);
     }
     e.target.value = '';
   };
@@ -498,6 +964,7 @@ export default function StudioEditor() {
       onFlashTarget={() => void handleFlash('jtag_pl')}
       onDeployRun={() => void handleFlash('jtag_all')}
       isBuildRunning={isBuildRunning}
+      activeBuildStage={activeBuildStage}
       deviceConnected={serialConnected}
       sidebarDrawer={
         <BlockLibraryDrawer
@@ -559,7 +1026,14 @@ export default function StudioEditor() {
                   onEdgesChange={handleEdgesChange}
                   onDropLibraryBlock={(item, x, y) => handleAddBlock(item, x, y)}
                   onRunVivadoTcl={() => void handleRunVivado()}
-                  isRunning={isBuildRunning}
+                  onUndo={handleUndo}
+                  onRedo={handleRedo}
+                  canUndo={historyCounts.undo > 0}
+                  canRedo={historyCounts.redo > 0}
+                  undoCount={historyCounts.undo}
+                  redoCount={historyCounts.redo}
+                  isRunning={activeBuildStage === 'vivado'}
+                  isBusy={isBuildRunning}
                   onProbeSignal={(sig) =>
                     setOutputNotes((prev) => [
                       ...prev,
@@ -648,6 +1122,18 @@ export default function StudioEditor() {
                       >
                         Target &amp; Flash Settings
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => setRightTab('versions')}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-[12px] font-medium whitespace-nowrap ${
+                          rightTab === 'versions'
+                            ? 'bg-white text-slate-900 font-semibold border border-slate-200'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        <History16Regular className="w-3.5 h-3.5" />
+                        <span>Versions{versions.length > 0 ? ` (${versions.length})` : ''}</span>
+                      </button>
                     </>
                   ) : (
                     <>
@@ -695,6 +1181,18 @@ export default function StudioEditor() {
                         }`}
                       >
                         Node Properties
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setRightTab('versions')}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-[12px] font-medium whitespace-nowrap ${
+                          rightTab === 'versions'
+                            ? 'bg-white text-slate-900 font-semibold border border-slate-200'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        <History16Regular className="w-3.5 h-3.5" />
+                        <span>Versions{versions.length > 0 ? ` (${versions.length})` : ''}</span>
                       </button>
                     </>
                   )}
@@ -755,6 +1253,24 @@ export default function StudioEditor() {
                       setTerminalTab('build');
                       setTerminalCollapsed(false);
                     }}
+                  />
+                )}
+
+                {rightTab === 'versions' && (
+                  <VersionHistoryPanel
+                    projectId={project.id}
+                    versions={versions}
+                    loading={versionsLoading}
+                    loadError={versionsError}
+                    isBuildRunning={isBuildRunning}
+                    currentBlockCount={nodes.length}
+                    currentNetCount={edges.length}
+                    currentPinCount={pins.length}
+                    focusSaveSeq={focusSaveVersionSeq}
+                    onRetryLoad={() => void refreshVersions()}
+                    onSaveVersion={handleSaveVersion}
+                    onRestoreVersion={handleRestoreVersion}
+                    onDeleteVersion={handleDeleteVersion}
                   />
                 )}
               </div>

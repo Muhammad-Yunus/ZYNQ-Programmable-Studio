@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Button } from '@fluentui/react-components';
+import { Button, Spinner } from '@fluentui/react-components';
 import {
   ArrowUpload16Regular,
   ChevronDown16Regular,
@@ -39,6 +39,7 @@ interface StudioShellProps {
   onFlashTarget?: () => void;
   onDeployRun?: () => void;
   isBuildRunning?: boolean;
+  activeBuildStage?: 'vivado' | 'vitis' | 'jtag_pl' | 'jtag_all' | null;
   deviceConnected?: boolean;
   rightActionsExtra?: ReactNode;
   sidebarDrawer?: ReactNode;
@@ -62,6 +63,7 @@ export default function StudioShell({
   onFlashTarget,
   onDeployRun,
   isBuildRunning = false,
+  activeBuildStage = null,
   deviceConnected = false,
   rightActionsExtra,
   sidebarDrawer,
@@ -245,7 +247,7 @@ export default function StudioShell({
             <Button
               size="small"
               appearance="outline"
-              icon={<Wrench16Regular />}
+              icon={activeBuildStage === 'vitis' ? <Spinner size="extra-tiny" /> : <Wrench16Regular />}
               disabled={isBuildRunning}
               onClick={onBuildSdk}
               style={{
@@ -254,14 +256,16 @@ export default function StudioShell({
                 borderColor: '#9E8D03',
               }}
             >
-              <span className="whitespace-nowrap">Build (C/C++ SDK)</span>
+              <span className="whitespace-nowrap">
+                {activeBuildStage === 'vitis' ? 'Building SDK...' : 'Build (C/C++ SDK)'}
+              </span>
             </Button>
           )}
           {onFlashTarget && (
             <Button
               size="small"
               appearance="outline"
-              icon={<Flash16Regular />}
+              icon={activeBuildStage === 'jtag_pl' ? <Spinner size="extra-tiny" /> : <Flash16Regular />}
               disabled={isBuildRunning}
               onClick={onFlashTarget}
               title="Program PL Bitstream (.bit) via Xilinx JTAG Debug Probe (Vivado Hardware Manager / hw_server)"
@@ -271,14 +275,16 @@ export default function StudioShell({
                 borderColor: '#353004',
               }}
             >
-              <span className="whitespace-nowrap">Program PL (JTAG)</span>
+              <span className="whitespace-nowrap">
+                {activeBuildStage === 'jtag_pl' ? 'Programming PL...' : 'Program PL (JTAG)'}
+              </span>
             </Button>
           )}
           {onDeployRun && (
             <Button
               size="small"
               appearance="primary"
-              icon={<Play16Regular />}
+              icon={activeBuildStage === 'jtag_all' ? <Spinner size="extra-tiny" /> : <Play16Regular />}
               disabled={isBuildRunning}
               onClick={onDeployRun}
               title="Deploy PL Bitstream + ps7_init + FreeRTOS ELF via Vitis XSCT JTAG Debug Probe"
@@ -288,7 +294,9 @@ export default function StudioShell({
                 borderColor: '#1F1B06',
               }}
             >
-              <span className="whitespace-nowrap">Deploy &amp; Run (JTAG)</span>
+              <span className="whitespace-nowrap">
+                {activeBuildStage === 'jtag_all' ? 'Deploying...' : 'Deploy & Run (JTAG)'}
+              </span>
             </Button>
           )}
         </div>

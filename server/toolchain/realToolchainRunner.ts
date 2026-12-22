@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from 'child_process';
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { eq } from 'drizzle-orm';
@@ -1028,6 +1029,128 @@ export async function verifyLiveToolchain(): Promise<ToolchainVerifyResponse> {
   };
 }
 
+interface VivadoCacheManifest {
+  hwHash: string;
+  bdHash: string;
+  rtlHash: string;
+  xdcHash: string;
+  succeeded: boolean;
+  updatedAt: string;
+}
+
+function sha256Text(text: string): string {
+  return crypto.createHash('sha256').update(text, 'utf8').digest('hex');
+}
+
+function computeVivadoInputHashes(
+  vivadoTcl: string,
+  xdc: string,
+  verilogFiles: Array<{ filename: string; content: string }>
+) {
+  const sortedRtl = [...verilogFiles]
+    .sort((a, b) => a.filename.localeCompare(b.filename))
+    .map((f) => `---${f.filename}---\n${f.content}`)
+    .join('\n');
+  const bdHash = sha256Text(vivadoTcl);
+  const rtlHash = sha256Text(sortedRtl);
+  const xdcHash = sha256Text(xdc);
+  const hwHash = sha256Text(`${bdHash}\n${rtlHash}\n${xdcHash}`);
+  return { hwHash, bdHash, rtlHash, xdcHash };
+}
+
+function writeIncrementalVivadoTcl(
+  scriptPath: string,
+  projSafe: string,
+  forceSynth: boolean,
+  forceImpl: boolean
+) {
+  const script = `# ==============================================================================
+# ZYNQ Programmable Studio — Incremental Vivado Rebuild Script
+# Reuses existing vivado_proj, cached OOC IP .dcp runs, synth_1 (if unchanged),
+# and build/last_routed.dcp for fast incremental place & route.
+# ==============================================================================
+
+set proj_name "${projSafe}"
+set_param general.maxThreads 4
+set threads_tcl [open "./vivado_threads.tcl" w]
+puts $threads_tcl "set_param general.maxThreads 4"
+close $threads_tcl
+
+open_project "./vivado_proj/\${proj_name}.xpr"
+set_property STEPS.SYNTH_DESIGN.TCL.PRE [file normalize ./vivado_threads.tcl] [get_runs synth_1]
+set_property STEPS.OPT_DESIGN.TCL.PRE [file normalize ./vivado_threads.tcl] [get_runs impl_1]
+catch { set_property AUTO_INCREMENTAL_CHECKPOINT 1 [get_runs synth_1] }
+catch { set_property AUTO_INCREMENTAL_CHECKPOINT 1 [get_runs impl_1] }
+update_compile_order -fileset sources_1
+
+set need_synth ${forceSynth ? 1 : 0}
+set synth_prog [get_property PROGRESS [get_runs synth_1]]
+set synth_refresh [get_property NEEDS_REFRESH [get_runs synth_1]]
+if {$synth_prog ne "100%" || $synth_refresh} {
+    set need_synth 1
+}
+
+set routed_dcp "./vivado_proj/\${proj_name}.runs/impl_1/design_1_wrapper_routed.dcp"
+set saved_dcp "./build/last_routed.dcp"
+if {[file exists $routed_dcp]} {
+    catch { file copy -force $routed_dcp $saved_dcp }
+}
+
+if {$need_synth} {
+    puts "INFO: (INCR) Re-running synth_1 (keeping cached OOC IP checkpoints)..."
+    if {$synth_prog ne "0%"} {
+        catch { reset_run synth_1 }
+    }
+    launch_runs synth_1 -jobs 4
+    wait_on_run synth_1
+    if {[get_property PROGRESS [get_runs synth_1]] != "100%"} {
+        error "Vivado synth_1 did not complete (status: [get_property STATUS [get_runs synth_1]])."
+    }
+} else {
+    puts "INFO: (INCR) Skipping synth_1 (already 100% and RTL unchanged)."
+}
+
+set need_impl ${forceImpl ? 1 : 0}
+set impl_prog [get_property PROGRESS [get_runs impl_1]]
+set impl_refresh [get_property NEEDS_REFRESH [get_runs impl_1]]
+set gen_bit "./vivado_proj/\${proj_name}.runs/impl_1/design_1_wrapper.bit"
+if {$need_synth || $impl_prog ne "100%" || $impl_refresh || ![file exists $gen_bit]} {
+    set need_impl 1
+}
+
+if {$need_impl} {
+    puts "INFO: (INCR) Re-running impl_1 -> write_bitstream..."
+    if {$impl_prog ne "0%"} {
+        catch { reset_run impl_1 }
+    }
+    if {[file exists $saved_dcp]} {
+        puts "INFO: (INCR) Using incremental routed checkpoint: $saved_dcp"
+        catch { set_property INCREMENTAL_CHECKPOINT [file normalize $saved_dcp] [get_runs impl_1] }
+    }
+    launch_runs impl_1 -to_step write_bitstream -jobs 4
+    wait_on_run impl_1
+    if {[get_property PROGRESS [get_runs impl_1]] != "100%"} {
+        error "Vivado impl_1/write_bitstream did not complete (status: [get_property STATUS [get_runs impl_1]])."
+    }
+} else {
+    puts "INFO: (INCR) Skipping impl_1 (already 100% and constraints unchanged)."
+}
+
+if {![file exists $gen_bit]} {
+    error "Bitstream missing after impl_1: $gen_bit"
+}
+
+file mkdir ./build
+if {[file exists $routed_dcp]} {
+    catch { file copy -force $routed_dcp $saved_dcp }
+}
+file copy -force $gen_bit ./build/${projSafe}.bit
+write_hw_platform -fixed -include_bit -force -file ./build/${projSafe}.xsa
+puts "ZYNQ Programmable Studio: Incremental Bitstream ./build/${projSafe}.bit and XSA exported successfully."
+`;
+  fs.writeFileSync(scriptPath, script, 'utf8');
+}
+
 export async function runRealVivadoBuild(buildId: number, projectId: number) {
   const startedAt = Date.now();
   const loaded = loadProjectBundleInput(projectId);
@@ -1067,37 +1190,135 @@ export async function runRealVivadoBuild(buildId: number, projectId: number) {
       return;
     }
 
+    const buildDir = path.join(artifactDir, 'build');
+    const bitOut = path.join(buildDir, `${projSafe}.bit`);
+    const xsaOut = path.join(buildDir, `${projSafe}.xsa`);
+    const xprPath = path.join(artifactDir, 'vivado_proj', `${projSafe}.xpr`);
+    const bdReadyPath = path.join(buildDir, '.bd_ready');
+    const cachePath = path.join(buildDir, '.vivado_cache.json');
+    const lastRoutedDcp = path.join(buildDir, 'last_routed.dcp');
+
+    const hashes = computeVivadoInputHashes(bundle.vivadoTcl, bundle.xdc, bundle.verilogFiles);
+    let prevCache: VivadoCacheManifest | null = null;
+    if (fs.existsSync(cachePath)) {
+      try {
+        prevCache = JSON.parse(fs.readFileSync(cachePath, 'utf8')) as VivadoCacheManifest;
+      } catch {
+        prevCache = null;
+      }
+    }
+
+    // Tier 1: Exact hardware input match + artifacts exist -> instant reuse
+    if (
+      prevCache?.succeeded &&
+      prevCache.hwHash === hashes.hwHash &&
+      fs.existsSync(bitOut) &&
+      fs.existsSync(xsaOut)
+    ) {
+      append(`[CACHE] Hardware inputs unchanged (design_1.tcl, ebaz4205.xdc, rtl/*.v match last successful build).`);
+      append(`[CACHE] Reusing ${projSafe}.bit (${describeFileStat(bitOut)}) & ${projSafe}.xsa (${describeFileStat(xsaOut)}).`);
+      db.update(projects)
+        .set({ status: 'bitstream_ready', updatedAt: new Date().toISOString() })
+        .where(eq(projects.id, projectId))
+        .run();
+      succeed(startedAt, `build/${projSafe}.bit, build/${projSafe}.xsa (cached)`);
+      return;
+    }
+
+    // Tier 2: Same Block Design + existing vivado_proj with .bd_ready -> incremental rebuild
+    // Reuses all cached OOC IP .dcp runs, skips synth_1 if RTL unchanged, and uses last_routed.dcp for impl_1.
+    const canIncremental =
+      prevCache?.bdHash === hashes.bdHash &&
+      fs.existsSync(xprPath) &&
+      fs.existsSync(bdReadyPath);
+
+    let scriptToRun = 'design_1.tcl';
+    if (canIncremental) {
+      const rtlChanged = prevCache!.rtlHash !== hashes.rtlHash;
+      const xdcChanged = prevCache!.xdcHash !== hashes.xdcHash;
+      writeIncrementalVivadoTcl(
+        path.join(artifactDir, 'vivado_incremental.tcl'),
+        projSafe,
+        rtlChanged,
+        xdcChanged
+      );
+      scriptToRun = 'vivado_incremental.tcl';
+      append(
+        `[CACHE] Incremental mode: Block Design unchanged; reusing vivado_proj & OOC IP checkpoints (rtlChanged=${rtlChanged}, xdcChanged=${xdcChanged}).`
+      );
+    } else {
+      append(`[CACHE] Full build mode: running design_1.tcl (will cache OOC IPs & routed checkpoint for future runs).`);
+      try {
+        if (fs.existsSync(bdReadyPath)) fs.unlinkSync(bdReadyPath);
+        if (fs.existsSync(lastRoutedDcp)) fs.unlinkSync(lastRoutedDcp);
+      } catch {
+        // ignore cleanup errors
+      }
+      fs.writeFileSync(
+        cachePath,
+        JSON.stringify(
+          {
+            hwHash: hashes.hwHash,
+            bdHash: hashes.bdHash,
+            rtlHash: hashes.rtlHash,
+            xdcHash: hashes.xdcHash,
+            succeeded: false,
+            updatedAt: new Date().toISOString(),
+          } satisfies VivadoCacheManifest,
+          null,
+          2
+        ),
+        'utf8'
+      );
+    }
+
     const vivadoLogFlag = path.join('build', `vivado_native_${buildId}.log`);
-    append(`[EXEC] ${status.tools.vivado.path} -mode batch -nojournal -log ${vivadoLogFlag} -source design_1.tcl`);
+    append(`[EXEC] ${status.tools.vivado.path} -mode batch -nojournal -log ${vivadoLogFlag} -source ${scriptToRun}`);
     const exitCode = await runSpawnedCommand(
       status.tools.vivado.path,
-      ['-mode', 'batch', '-nojournal', '-log', vivadoLogFlag, '-source', 'design_1.tcl'],
+      ['-mode', 'batch', '-nojournal', '-log', vivadoLogFlag, '-source', scriptToRun],
       artifactDir,
       append,
-      45 * 60 * 1000
+      45 * 60 * 1000 * 2
     );
 
     if (exitCode !== 0) {
+      const implRunme = path.join(artifactDir, 'vivado_proj', `${projSafe}.runs`, 'impl_1', 'runme.log');
       fail(
         startedAt,
-        `Vivado exited with code ${exitCode}. Inspect native Vivado log at ${path.join(artifactDir, vivadoLogFlag)}.`,
+        `Vivado exited with code ${exitCode}. Inspect native Vivado log at ${path.join(artifactDir, vivadoLogFlag)} (and ${implRunme}).`,
         classifyXilinxFailureHint('vivado', logLines)
       );
       return;
     }
 
-    const bitOut = path.join(artifactDir, 'build', `${projSafe}.bit`);
-    const xsaOut = path.join(artifactDir, 'build', `${projSafe}.xsa`);
     append(`[POSTFLIGHT] ${projSafe}.bit: ${describeFileStat(bitOut)}`);
     append(`[POSTFLIGHT] ${projSafe}.xsa: ${describeFileStat(xsaOut)}`);
 
     if (!fs.existsSync(bitOut) || !fs.existsSync(xsaOut)) {
       fail(
         startedAt,
-        `Vivado returned exit 0, but expected artifacts (.bit / .xsa) are missing in ${path.join(artifactDir, 'build')}.`
+        `Vivado returned exit 0, but expected artifacts (.bit / .xsa) are missing in ${buildDir}.`
       );
       return;
     }
+
+    fs.writeFileSync(
+      cachePath,
+      JSON.stringify(
+        {
+          hwHash: hashes.hwHash,
+          bdHash: hashes.bdHash,
+          rtlHash: hashes.rtlHash,
+          xdcHash: hashes.xdcHash,
+          succeeded: true,
+          updatedAt: new Date().toISOString(),
+        } satisfies VivadoCacheManifest,
+        null,
+        2
+      ),
+      'utf8'
+    );
 
     db.update(projects)
       .set({ status: 'bitstream_ready', updatedAt: new Date().toISOString() })
@@ -1117,7 +1338,7 @@ export async function runRealVitisBuild(buildId: number, projectId: number) {
 
   const { project, nodes, edges, pins } = loaded;
   const projSafe = project.name.replace(/[^a-zA-Z0-9_]/g, '_');
-  const { artifactDir } = writeWorkspaceArtifacts(projectId, project, nodes, edges, pins);
+  const { artifactDir, bundle } = writeWorkspaceArtifacts(projectId, project, nodes, edges, pins);
   const runLogFile = path.join(artifactDir, 'build', `run_${buildId}_vitis.log`);
   const { logLines, append, fail, succeed } = createBuildLogger(buildId, 'vitis', projectId, runLogFile);
 
@@ -1161,46 +1382,599 @@ export async function runRealVitisBuild(buildId: number, projectId: number) {
       return;
     }
 
-    append(`[EXEC] ${status.tools.xsct.path} vitis_build.tcl`);
-    const exitCode = await runSpawnedCommand(
-      status.tools.xsct.path,
-      ['vitis_build.tcl'],
-      artifactDir,
-      append,
-      20 * 60 * 1000
-    );
+    const findBspArtifacts = (): { includeDir: string; libDir: string; libs: string[] } | null => {
+      const candidateBases = [
+        path.join(
+          artifactDir,
+          'vitis_ws',
+          'ebaz4205_hw',
+          'export',
+          'ebaz4205_hw',
+          'sw',
+          'ebaz4205_hw',
+          'freertos10_xilinx_domain',
+          'bsplib'
+        ),
+        path.join(
+          artifactDir,
+          'vitis_ws',
+          'ebaz4205_hw',
+          'ps7_cortexa9_0',
+          'freertos10_xilinx_domain',
+          'bsp',
+          'ps7_cortexa9_0'
+        ),
+        path.join(
+          artifactDir,
+          'vitis_ws',
+          'ebaz4205_hw',
+          'export',
+          'ebaz4205_hw',
+          'sw',
+          'ebaz4205_hw',
+          'freertos10_xilinx_domain',
+          'bspinclude'
+        ),
+      ];
 
-    if (exitCode !== 0) {
+      let includeDir = '';
+      let libDir = '';
+      for (const base of candidateBases) {
+        if (fs.existsSync(path.join(base, 'include', 'xparameters.h')) && !includeDir) {
+          includeDir = path.join(base, 'include');
+        }
+        if (fs.existsSync(path.join(base, 'xparameters.h')) && !includeDir) {
+          includeDir = base;
+        }
+        if (
+          fs.existsSync(path.join(base, 'lib', 'libxil.a')) &&
+          fs.existsSync(path.join(base, 'lib', 'libfreertos.a')) &&
+          !libDir
+        ) {
+          libDir = path.join(base, 'lib');
+        }
+      }
+
+      if (!includeDir || !libDir) {
+        // Fallback bounded recursive search inside vitis_ws/ebaz4205_hw
+        const hwRoot = path.join(artifactDir, 'vitis_ws', 'ebaz4205_hw');
+        if (fs.existsSync(hwRoot)) {
+          const walk = (dir: string, depth: number) => {
+            if (depth > 8 || (includeDir && libDir)) return;
+            let entries: fs.Dirent[] = [];
+            try {
+              entries = fs.readdirSync(dir, { withFileTypes: true });
+            } catch {
+              return;
+            }
+            for (const entry of entries) {
+              if (!entry.isDirectory()) continue;
+              const full = path.join(dir, entry.name);
+              if (
+                !includeDir &&
+                entry.name === 'include' &&
+                fs.existsSync(path.join(full, 'xparameters.h')) &&
+                fs.existsSync(path.join(full, 'FreeRTOS.h'))
+              ) {
+                includeDir = full;
+              }
+              if (
+                !libDir &&
+                entry.name === 'lib' &&
+                fs.existsSync(path.join(full, 'libxil.a')) &&
+                fs.existsSync(path.join(full, 'libfreertos.a'))
+              ) {
+                libDir = full;
+              }
+              walk(full, depth + 1);
+            }
+          };
+          walk(hwRoot, 0);
+        }
+      }
+
+      if (!includeDir || !libDir) return null;
+      const libs = ['xil', 'freertos'];
+      for (const optLib of ['lwip220', 'lwip211', 'xilffs']) {
+        if (fs.existsSync(path.join(libDir, `lib${optLib}.a`))) {
+          libs.push(optLib);
+        }
+      }
+      return { includeDir, libDir, libs };
+    };
+
+    const xsaMtime = fs.statSync(xsaFile).mtimeMs;
+    const bspHashPath = path.join(artifactDir, 'build', '.vitis_bsp_hash');
+    const vitisTclHash = sha256Text(bundle.vitisTcl);
+    const prevBspHash = fs.existsSync(bspHashPath)
+      ? fs.readFileSync(bspHashPath, 'utf8').trim()
+      : null;
+    const bspConfigMatches = prevBspHash === null || prevBspHash === vitisTclHash;
+
+    let bsp = findBspArtifacts();
+    const bspFresh =
+      Boolean(bsp) &&
+      bspConfigMatches &&
+      fs.statSync(path.join(bsp!.libDir, 'libxil.a')).mtimeMs >= xsaMtime &&
+      fs.statSync(path.join(bsp!.libDir, 'libfreertos.a')).mtimeMs >= xsaMtime;
+
+    if (bspFresh && bsp) {
+      append(`[BSP] Reusing up-to-date FreeRTOS BSP (include: ${bsp.includeDir})`);
+      if (prevBspHash === null) {
+        try {
+          fs.writeFileSync(bspHashPath, vitisTclHash, 'utf8');
+        } catch {
+          // ignore optional hash seed error
+        }
+      }
+    } else {
+      if (bsp && !bspConfigMatches) {
+        append(`[BSP] vitis_build.tcl changed (e.g. lwIP/xilffs libraries); regenerating FreeRTOS BSP...`);
+      }
+      append(`[EXEC] ${status.tools.xsct.path} vitis_build.tcl (generating FreeRTOS BSP...)`);
+      const exitCode = await runSpawnedCommand(
+        status.tools.xsct.path,
+        ['vitis_build.tcl'],
+        artifactDir,
+        append,
+        10 * 60 * 1000
+      );
+
+      if (exitCode !== 0) {
+        fail(
+          startedAt,
+          `XSCT BSP generation exited with code ${exitCode}. See complete trace above or ${runLogFile}.`,
+          classifyXilinxFailureHint('vitis', logLines)
+        );
+        return;
+      }
+
+      bsp = findBspArtifacts();
+      if (!bsp) {
+        fail(
+          startedAt,
+          'XSCT exited 0, but compiled FreeRTOS BSP (libxil.a, libfreertos.a, xparameters.h) was not found under vitis_ws/.'
+        );
+        return;
+      }
+      try {
+        fs.writeFileSync(bspHashPath, vitisTclHash, 'utf8');
+      } catch {
+        // ignore optional hash write error
+      }
+      append(`[BSP] Ready: include=${bsp.includeDir} | lib=${bsp.libDir} | libs=${bsp.libs.join(',')}`);
+    }
+
+    if (!status.tools.armGcc.available || !status.tools.armGcc.path) {
       fail(
         startedAt,
-        `XSCT exited with code ${exitCode}. See complete trace above or ${runLogFile}.`,
-        classifyXilinxFailureHint('vitis', logLines)
+        'Xilinx Vitis arm-none-eabi-gcc was not found on this host.',
+        'Re-run scripts/install.ps1 (or set ARM_GCC_BIN in .env to Vitis\\gnu\\aarch32\\nt\\gcc-arm-none-eabi\\bin\\arm-none-eabi-gcc.exe).'
       );
       return;
     }
 
-    const elfOut = path.join(artifactDir, 'build', 'ebaz_freertos.elf');
+    // Collect all generated C sources in src/ and src/drivers/
+    const srcRoot = path.join(artifactDir, 'src');
+    const cSources: string[] = [];
+    const collectC = (dir: string) => {
+      if (!fs.existsSync(dir)) return;
+      for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, ent.name);
+        if (ent.isDirectory()) collectC(full);
+        else if (ent.isFile() && ent.name.endsWith('.c')) cSources.push(full);
+      }
+    };
+    collectC(srcRoot);
+    if (cSources.length === 0) {
+      fail(startedAt, `No C source files found in ${srcRoot}`);
+      return;
+    }
+
+    // Standard Xilinx Zynq-7010 (EBAZ4205, 256MB DDR3) FreeRTOS linker script
+    const buildDir = path.join(artifactDir, 'build');
+    fs.mkdirSync(buildDir, { recursive: true });
+    const lscriptPath = path.join(buildDir, 'lscript.ld');
+    fs.writeFileSync(
+      lscriptPath,
+      `_STACK_SIZE = 0x2000;
+_HEAP_SIZE = 0x80000;
+_ABORT_STACK_SIZE = 1024;
+_SUPERVISOR_STACK_SIZE = 2048;
+_IRQ_STACK_SIZE = 1024;
+_FIQ_STACK_SIZE = 1024;
+_UNDEF_STACK_SIZE = 1024;
+
+MEMORY
+{
+   ps7_ddr_0 : ORIGIN = 0x100000, LENGTH = 0x0FF00000
+   ps7_ram_0 : ORIGIN = 0x0, LENGTH = 0x30000
+   ps7_ram_1 : ORIGIN = 0xFFFF0000, LENGTH = 0xFE00
+}
+
+ENTRY(_vector_table)
+
+SECTIONS
+{
+.text : {
+   KEEP (*(.vectors))
+   *(.boot)
+   *(.text)
+   *(.text.*)
+   *(.gnu.linkonce.t.*)
+   *(.plt)
+   *(.gnu_warning)
+   *(.gcc_execpt_table)
+   *(.glue_7)
+   *(.glue_7t)
+   *(.vfp11_veneer)
+   *(.ARM.extab)
+   *(.gnu.linkonce.armextab.*)
+} > ps7_ddr_0
+
+.init : { KEEP (*(.init)) } > ps7_ddr_0
+.fini : { KEEP (*(.fini)) } > ps7_ddr_0
+
+.rodata : {
+   __rodata_start = .;
+   *(.rodata)
+   *(.rodata.*)
+   *(.gnu.linkonce.r.*)
+   __rodata_end = .;
+} > ps7_ddr_0
+
+.rodata1 : {
+   __rodata1_start = .;
+   *(.rodata1)
+   *(.rodata1.*)
+   __rodata1_end = .;
+} > ps7_ddr_0
+
+.sdata2 : {
+   __sdata2_start = .;
+   *(.sdata2)
+   *(.sdata2.*)
+   *(.gnu.linkonce.s2.*)
+   __sdata2_end = .;
+} > ps7_ddr_0
+
+.sbss2 : {
+   __sbss2_start = .;
+   *(.sbss2)
+   *(.sbss2.*)
+   *(.gnu.linkonce.sb2.*)
+   __sbss2_end = .;
+} > ps7_ddr_0
+
+.data : {
+   __data_start = .;
+   *(.data)
+   *(.data.*)
+   *(.gnu.linkonce.d.*)
+   *(.jcr)
+   *(.got)
+   *(.got.plt)
+   __data_end = .;
+} > ps7_ddr_0
+
+.data1 : {
+   __data1_start = .;
+   *(.data1)
+   *(.data1.*)
+   __data1_end = .;
+} > ps7_ddr_0
+
+.got : { *(.got) } > ps7_ddr_0
+.ctors : {
+   __CTOR_LIST__ = .;
+   ___CTORS_LIST___ = .;
+   KEEP (*crtbegin.o(.ctors))
+   KEEP (*(EXCLUDE_FILE(*crtend.o) .ctors))
+   KEEP (*(SORT(.ctors.*)))
+   KEEP (*(.ctors))
+   __CTOR_END__ = .;
+   ___CTORS_END___ = .;
+} > ps7_ddr_0
+.dtors : {
+   __DTOR_LIST__ = .;
+   ___DTORS_LIST___ = .;
+   KEEP (*crtbegin.o(.dtors))
+   KEEP (*(EXCLUDE_FILE(*crtend.o) .dtors))
+   KEEP (*(SORT(.dtors.*)))
+   KEEP (*(.dtors))
+   __DTOR_END__ = .;
+   ___DTORS_END___ = .;
+} > ps7_ddr_0
+.fixup : { __fixup_start = .; *(.fixup) __fixup_end = .; } > ps7_ddr_0
+.eh_frame : { *(.eh_frame) } > ps7_ddr_0
+.eh_framehdr : { __eh_framehdr_start = .; *(.eh_framehdr) __eh_framehdr_end = .; } > ps7_ddr_0
+.gcc_except_table : { *(.gcc_except_table) } > ps7_ddr_0
+
+.mmu_tbl (ALIGN(16384)) : {
+   __mmu_tbl_start = .;
+   *(.mmu_tbl)
+   __mmu_tbl_end = .;
+} > ps7_ddr_0
+
+.ARM.exidx : {
+   __exidx_start = .;
+   *(.ARM.exidx*)
+   *(.gnu.linkonce.armexidx.*)
+   __exidx_end = .;
+} > ps7_ddr_0
+
+.preinit_array : {
+   __preinit_array_start = .;
+   KEEP (*(SORT(.preinit_array.*)))
+   KEEP (*(.preinit_array))
+   __preinit_array_end = .;
+} > ps7_ddr_0
+
+.init_array : {
+   __init_array_start = .;
+   KEEP (*(SORT(.init_array.*)))
+   KEEP (*(.init_array))
+   __init_array_end = .;
+} > ps7_ddr_0
+
+.fini_array : {
+   __fini_array_start = .;
+   KEEP (*(SORT(.fini_array.*)))
+   KEEP (*(.fini_array))
+   __fini_array_end = .;
+} > ps7_ddr_0
+
+.drvcfg_sec : {
+   . = ALIGN(8);
+   __drvcfgsecdata_start = .;
+   KEEP (*(.drvcfg_sec))
+   __drvcfgsecdata_end = .;
+   __drvcfgsecdata_size = __drvcfgsecdata_end - __drvcfgsecdata_start;
+} > ps7_ddr_0
+
+.sdata : {
+   __sdata_start = .;
+   *(.sdata)
+   *(.sdata.*)
+   *(.gnu.linkonce.s.*)
+   __sdata_end = .;
+} > ps7_ddr_0
+
+.sbss (NOLOAD) : {
+   __sbss_start = .;
+   *(.sbss)
+   *(.sbss.*)
+   *(.gnu.linkonce.sb.*)
+   __sbss_end = .;
+} > ps7_ddr_0
+
+.bss (NOLOAD) : {
+   __bss_start = .;
+   __bss_start__ = .;
+   *(.bss)
+   *(.bss.*)
+   *(.gnu.linkonce.b.*)
+   *(COMMON)
+   __bss_end = .;
+   __bss_end__ = .;
+} > ps7_ddr_0
+
+_SDA_BASE_ = __sdata_start + ((__sbss_end - __sdata_start) / 2 );
+_SDA2_BASE_ = __sdata2_start + ((__sbss2_end - __sdata2_start) / 2 );
+
+.heap (NOLOAD) : {
+   . = ALIGN(16);
+   _heap = .;
+   HeapBase = .;
+   _heap_start = .;
+   . += _HEAP_SIZE;
+   _heap_end = .;
+   HeapLimit = .;
+} > ps7_ddr_0
+
+.stack (NOLOAD) : {
+   . = ALIGN(16);
+   _stack_end = .;
+   . += _STACK_SIZE;
+   _stack = .;
+   __stack = _stack;
+   . = ALIGN(16);
+   _irq_stack_end = .;
+   . += _IRQ_STACK_SIZE;
+   __irq_stack = .;
+   _supervisor_stack_end = .;
+   . += _SUPERVISOR_STACK_SIZE;
+   __supervisor_stack = .;
+   _abort_stack_end = .;
+   . += _ABORT_STACK_SIZE;
+   __abort_stack = .;
+   _fiq_stack_end = .;
+   . += _FIQ_STACK_SIZE;
+   __fiq_stack = .;
+   _undef_stack_end = .;
+   . += _UNDEF_STACK_SIZE;
+   __undef_stack = .;
+} > ps7_ddr_0
+
+_end = .;
+end = .;
+}
+`,
+      'utf8'
+    );
+
+    const elfOut = path.join(buildDir, 'ebaz_freertos.elf');
+    const objDir = path.join(buildDir, 'obj');
+    fs.rmSync(objDir, { recursive: true, force: true });
+    fs.mkdirSync(objDir, { recursive: true });
+
+    const objFiles: string[] = [];
+    for (const srcFile of cSources) {
+      const relName = path.relative(srcRoot, srcFile).replace(/[/\\]/g, '_').replace(/\.c$/, '.o');
+      const objFile = path.join(objDir, relName);
+      const ccArgs = [
+        '-mcpu=cortex-a9',
+        '-mfpu=vfpv3',
+        '-mfloat-abi=hard',
+        '-O2',
+        '-g',
+        '-Wall',
+        '-ffunction-sections',
+        '-fdata-sections',
+        '-fno-tree-loop-distribute-patterns',
+        `-I${bsp.includeDir}`,
+        `-I${srcRoot}`,
+        `-I${path.join(srcRoot, 'drivers')}`,
+        '-c',
+        srcFile,
+        '-o',
+        objFile,
+      ];
+      append(`[CC] ${path.relative(artifactDir, srcFile)}`);
+      const ccCode = await runSpawnedCommand(
+        status.tools.armGcc.path,
+        ccArgs,
+        artifactDir,
+        append,
+        60 * 1000
+      );
+      if (ccCode !== 0) {
+        fail(
+          startedAt,
+          `arm-none-eabi-gcc failed compiling ${path.relative(artifactDir, srcFile)} (exit ${ccCode}).`
+        );
+        return;
+      }
+      objFiles.push(objFile);
+    }
+
+    // Provide safe weak _init/_fini stubs required by Newlib's __libc_init_array/__libc_fini_array
+    // when linking with -nostartfiles (where crti.o/crtn.o are omitted in favor of libxil's crt0).
+    const stubSrc = path.join(objDir, '_init_fini_stub.c');
+    const stubObj = path.join(objDir, '_init_fini_stub.o');
+    fs.writeFileSync(
+      stubSrc,
+      `__attribute__((weak)) void _init(void) {}\n__attribute__((weak)) void _fini(void) {}\n`,
+      'utf8'
+    );
+    const stubCode = await runSpawnedCommand(
+      status.tools.armGcc.path,
+      [
+        '-mcpu=cortex-a9',
+        '-mfpu=vfpv3',
+        '-mfloat-abi=hard',
+        '-O2',
+        '-ffunction-sections',
+        '-c',
+        stubSrc,
+        '-o',
+        stubObj,
+      ],
+      artifactDir,
+      append,
+      30 * 1000
+    );
+    if (stubCode !== 0) {
+      fail(startedAt, `arm-none-eabi-gcc failed compiling _init_fini_stub.c (exit ${stubCode}).`);
+      return;
+    }
+    objFiles.push(stubObj);
+
+    const linkArgs = [
+      '-mcpu=cortex-a9',
+      '-mfpu=vfpv3',
+      '-mfloat-abi=hard',
+      '-nostartfiles',
+      '-Wl,-u,_vector_table',
+      '-Wl,--gc-sections',
+      '-Wl,--build-id=none',
+      `-Wl,-T,${lscriptPath}`,
+      `-L${bsp.libDir}`,
+      ...objFiles,
+      '-Wl,--start-group',
+      ...bsp.libs.map((l) => `-l${l}`),
+      '-lgcc',
+      '-lc',
+      '-lm',
+      '-Wl,--end-group',
+      '-o',
+      elfOut,
+    ];
+    append(`[LD] Linking build/ebaz_freertos.elf (${objFiles.length} object(s), libs: ${bsp.libs.join(', ')})`);
+    const ldCode = await runSpawnedCommand(
+      status.tools.armGcc.path,
+      linkArgs,
+      artifactDir,
+      append,
+      60 * 1000
+    );
+    if (ldCode !== 0) {
+      fail(startedAt, `arm-none-eabi-gcc link failed (exit ${ldCode}). See diagnostics above.`);
+      return;
+    }
+
     append(`[POSTFLIGHT] ebaz_freertos.elf: ${describeFileStat(elfOut)}`);
     if (!fs.existsSync(elfOut)) {
-      fail(startedAt, `XSCT exited 0, but build/ebaz_freertos.elf was not produced.`);
+      fail(startedAt, `Linker exited 0, but build/ebaz_freertos.elf was not produced.`);
       return;
     }
 
     let artifactPath = `build/ebaz_freertos.elf`;
     const bifPath = path.join(artifactDir, 'build', 'boot.bif');
+    const fsblCandidate = path.join(
+      artifactDir,
+      'vitis_ws',
+      'ebaz4205_hw',
+      'export',
+      'ebaz4205_hw',
+      'sw',
+      'ebaz4205_hw',
+      'boot',
+      'fsbl.elf'
+    );
     const fsblPath = path.join(artifactDir, 'build', 'fsbl.elf');
-    if (status.tools.bootgen.available && status.tools.bootgen.path && fs.existsSync(bifPath) && fs.existsSync(fsblPath)) {
+    if (!fs.existsSync(fsblPath) && fs.existsSync(fsblCandidate)) {
+      try {
+        fs.copyFileSync(fsblCandidate, fsblPath);
+      } catch {
+        // ignore optional FSBL copy
+      }
+    }
+    if (fs.existsSync(fsblPath)) {
+      fs.writeFileSync(
+        bifPath,
+        `the_ROM_image:\n{\n  [bootloader] ./build/fsbl.elf\n  ./build/${projSafe}.bit\n  ./build/ebaz_freertos.elf\n}\n`,
+        'utf8'
+      );
+    }
+    const bootBinPath = path.join(artifactDir, 'build', 'BOOT.BIN');
+    if (
+      status.tools.bootgen.available &&
+      status.tools.bootgen.path &&
+      fs.existsSync(bifPath) &&
+      fs.existsSync(fsblPath)
+    ) {
+      let bootgenSawError = false;
+      const appendBootgen = (line: string) => {
+        if (/ERROR:\s*BootGen|\[ERROR\]\s*:\s*BIF file/i.test(line)) {
+          bootgenSawError = true;
+        }
+        append(line);
+      };
       append(`[EXEC] ${status.tools.bootgen.path} -arch zynq -image ./build/boot.bif -o ./build/BOOT.BIN -w`);
       const bgCode = await runSpawnedCommand(
         status.tools.bootgen.path,
         ['-arch', 'zynq', '-image', './build/boot.bif', '-o', './build/BOOT.BIN', '-w'],
         artifactDir,
-        append
+        appendBootgen
       );
-      if (bgCode === 0 && fs.existsSync(path.join(artifactDir, 'build', 'BOOT.BIN'))) {
+      if (bgCode === 0 && !bootgenSawError && fs.existsSync(bootBinPath)) {
+        append(`[POSTFLIGHT] BOOT.BIN: ${describeFileStat(bootBinPath)}`);
         artifactPath = `build/ebaz_freertos.elf, build/BOOT.BIN`;
       } else {
-        append(`[WARN] bootgen exited with code ${bgCode}; BOOT.BIN skipped (JTAG deploy still works via ebaz_freertos.elf).`);
+        append(
+          `[WARN] bootgen failed (exit=${bgCode}, error=${bootgenSawError}); BOOT.BIN was not updated (JTAG deploy still works via ebaz_freertos.elf).`
+        );
       }
     }
 

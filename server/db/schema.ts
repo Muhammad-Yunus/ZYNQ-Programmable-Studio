@@ -50,3 +50,21 @@ export const buildRuns = sqliteTable('build_runs', {
   durationMs: integer('duration_ms'),
   createdAt: text('created_at').notNull(),
 });
+
+export const projectVersions = sqliteTable('project_versions', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  projectId: integer('project_id')
+    .notNull()
+    .references(() => projects.id, { onDelete: 'cascade' }),
+  label: text('label').notNull(),
+  note: text('note').notNull().default(''),
+  source: text('source').notNull().default('manual'), // manual | auto_vivado | auto_vitis | auto_restore
+  nodesJson: text('nodes_json').notNull().default('[]'),
+  edgesJson: text('edges_json').notNull().default('[]'),
+  pinsJson: text('pins_json').notNull().default('[]'),
+  blockCount: integer('block_count').notNull().default(0),
+  netCount: integer('net_count').notNull().default(0),
+  pinCount: integer('pin_count').notNull().default(0),
+  createdAt: text('created_at').notNull(),
+});
+

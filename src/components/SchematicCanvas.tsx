@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Spinner } from '@fluentui/react-components';
 import {
   Add16Regular,
+  ArrowRedo16Regular,
+  ArrowUndo16Regular,
   AutoFitWidth20Regular,
   Cursor16Regular,
   Delete16Regular,
@@ -39,11 +41,22 @@ interface SchematicCanvasProps {
   onSelectNode: (id: string | null) => void;
   onSelectEdge: (id: string | null) => void;
   onInspectBlock?: (nodeId: string, focus: 'hw' | 'driver') => void;
-  onNodesChange: (nextNodes: SchematicNode[], persist: boolean) => void;
+  onNodesChange: (
+    nextNodes: SchematicNode[],
+    persist: boolean,
+    prevNodesSnapshot?: SchematicNode[]
+  ) => void;
   onEdgesChange: (nextEdges: SchematicEdge[]) => void;
   onDropLibraryBlock: (item: BlockLibraryItem, x: number, y: number) => void;
   onRunVivadoTcl: () => void;
+  onUndo?: () => void;
+  onRedo?: () => void;
+  canUndo?: boolean;
+  canRedo?: boolean;
+  undoCount?: number;
+  redoCount?: number;
   isRunning?: boolean;
+  isBusy?: boolean;
   onProbeSignal?: (label: string) => void;
 }
 
@@ -837,7 +850,14 @@ export default function SchematicCanvas({
   onEdgesChange,
   onDropLibraryBlock,
   onRunVivadoTcl,
+  onUndo,
+  onRedo,
+  canUndo = false,
+  canRedo = false,
+  undoCount = 0,
+  redoCount = 0,
   isRunning = false,
+  isBusy = false,
   onProbeSignal,
 }: SchematicCanvasProps) {
   const bundleByNodeId = useMemo(
@@ -1095,14 +1115,36 @@ export default function SchematicCanvas({
     }
   };
 
-  const handleCanvasMouseUp = () => {
+  const dragStartNodesRef = useRef<SchematicNode[] | null>(null);
+
+  const commitDragEnd = useCallback(() => {
     if (draggingNodeId) {
+      const startSnap = dragStartNodesRef.current;
+      dragStartNodesRef.current = null;
       setDraggingNodeId(null);
-      onNodesChange(liveNodesRef.current, true);
+      const curNodes = liveNodesRef.current;
+      const moved =
+        !startSnap ||
+        startSnap.length !== curNodes.length ||
+        curNodes.some((n, idx) => n.x !== startSnap[idx]?.x || n.y !== startSnap[idx]?.y);
+      if (moved) {
+        onNodesChange(curNodes, true, startSnap ?? undefined);
+      }
     }
     if (isPanning) {
       setIsPanning(false);
     }
+  }, [draggingNodeId, isPanning, onNodesChange]);
+
+  useEffect(() => {
+    if (!draggingNodeId && !isPanning) return;
+    const onWinMouseUp = () => commitDragEnd();
+    window.addEventListener('mouseup', onWinMouseUp);
+    return () => window.removeEventListener('mouseup', onWinMouseUp);
+  }, [commitDragEnd, draggingNodeId, isPanning]);
+
+  const handleCanvasMouseUp = () => {
+    commitDragEnd();
   };
 
   const handleNodeMouseDown = (e: React.MouseEvent, node: SchematicNode) => {
@@ -1121,6 +1163,7 @@ export default function SchematicCanvas({
         dx: world.x - node.x,
         dy: world.y - node.y,
       };
+      dragStartNodesRef.current = liveNodesRef.current.map((n) => ({ ...n }));
       setDraggingNodeId(node.id);
     }
   };
@@ -1298,6 +1341,48 @@ export default function SchematicCanvas({
 
         <div className="w-px h-4 bg-slate-200 mx-0.5" />
 
+        {onUndo && onRedo && (
+          <>
+            <button
+              type="button"
+              onClick={onUndo}
+              disabled={!canUndo}
+              title={
+                canUndo
+                  ? `Undo (Ctrl+Z) · ${undoCount} step${undoCount === 1 ? '' : 's'} available`
+                  : 'Nothing to undo (Ctrl+Z)'
+              }
+              aria-label="Undo"
+              className={`inline-flex items-center justify-center p-1.5 rounded transition-colors ${
+                canUndo
+                  ? 'text-slate-700 hover:bg-slate-100'
+                  : 'text-slate-300 cursor-not-allowed'
+              }`}
+            >
+              <ArrowUndo16Regular />
+            </button>
+            <button
+              type="button"
+              onClick={onRedo}
+              disabled={!canRedo}
+              title={
+                canRedo
+                  ? `Redo (Ctrl+Y) · ${redoCount} step${redoCount === 1 ? '' : 's'} available`
+                  : 'Nothing to redo (Ctrl+Y)'
+              }
+              aria-label="Redo"
+              className={`inline-flex items-center justify-center p-1.5 rounded transition-colors ${
+                canRedo
+                  ? 'text-slate-700 hover:bg-slate-100'
+                  : 'text-slate-300 cursor-not-allowed'
+              }`}
+            >
+              <ArrowRedo16Regular />
+            </button>
+            <div className="w-px h-4 bg-slate-200 mx-0.5" />
+          </>
+        )}
+
         <button
           type="button"
           onClick={handleAutoLayout}
@@ -1311,15 +1396,19 @@ export default function SchematicCanvas({
         <button
           type="button"
           onClick={onRunVivadoTcl}
-          disabled={isRunning}
+          disabled={isRunning || isBusy}
           title={
             isRunning
               ? 'Vivado Block Design synthesis is running in the background'
+              : isBusy
+              ? 'Another build or JTAG operation is currently running'
               : 'Run Vivado Block Design Synthesis & Bitstream'
           }
           className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-[12px] font-semibold transition-colors whitespace-nowrap ${
             isRunning
               ? 'bg-[#FAF5D4] text-[#494107] border border-[#E5D35E] cursor-wait'
+              : isBusy
+              ? 'text-slate-400 cursor-not-allowed'
               : 'text-[#494107] hover:bg-[#FAF5D4]'
           }`}
         >

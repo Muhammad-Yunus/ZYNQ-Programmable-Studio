@@ -16,7 +16,9 @@ async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
   });
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
-    throw new Error(body.error || `Request failed (${res.status})`);
+    const baseMsg = body.error || `Request failed (${res.status})`;
+    const withTrace = body.traceId ? `${baseMsg} [trace:${body.traceId}]` : baseMsg;
+    throw new Error(withTrace);
   }
   return res.json() as Promise<T>;
 }
@@ -115,6 +117,29 @@ export const api = {
     }),
 
   listBuilds: (id: number) => jsonFetch<BuildRunRecord[]>(`/api/projects/${id}/builds`),
+
+  listVersions: (id: number) =>
+    jsonFetch<import('../shared/types').ProjectVersionRecord[]>(`/api/projects/${id}/versions`),
+
+  createVersion: (id: number, label: string, note = '') =>
+    jsonFetch<import('../shared/types').ProjectVersionRecord>(`/api/projects/${id}/versions`, {
+      method: 'POST',
+      body: JSON.stringify({ label, note }),
+    }),
+
+  restoreVersion: (id: number, versionId: number, createBackup = true) =>
+    jsonFetch<import('../shared/types').ProjectVersionRestoreResponse>(
+      `/api/projects/${id}/versions/${versionId}/restore`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ createBackup }),
+      }
+    ),
+
+  deleteVersion: (id: number, versionId: number) =>
+    jsonFetch<{ deleted: boolean; id: number }>(`/api/projects/${id}/versions/${versionId}`, {
+      method: 'DELETE',
+    }),
 
   getToolchainStatus: () => jsonFetch<ToolchainStatusResponse>('/api/toolchain/status'),
 

@@ -1,9 +1,9 @@
-import { desc, eq } from 'drizzle-orm';
+import { and, desc, eq, ne } from 'drizzle-orm';
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
-import { db } from './db';
-import { buildRuns, pinMappings, projectGraphs, projects } from './db/schema';
+import { db, sqlite } from './db';
+import { buildRuns, pinMappings, projectGraphs, projects, projectVersions } from './db/schema';
 import { buildTemplateGraph } from './db/seed';
 import { buildBus, type BuildLogEvent } from './toolchain/buildBus';
 import { generateAllCode } from './toolchain/codeGenerator';
@@ -31,11 +31,222 @@ import { getBlockLibraryItem, getNodeDomain } from '../src/shared/blockTemplates
 import type {
   PinMapping,
   ProjectRecord,
+  ProjectVersionRecord,
+  ProjectVersionSource,
   SchematicEdge,
   SchematicNode,
 } from '../src/shared/types';
 
 export const apiRouter = express.Router();
+
+function parseIdParam(raw: string): number | null {
+  if (!/^\d+$/.test(raw)) return null;
+  const n = Number(raw);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
+function findRunningBuild(projectId: number) {
+  return db
+    .select()
+    .from(buildRuns)
+    .where(and(eq(buildRuns.projectId, projectId), eq(buildRuns.status, 'running')))
+    .orderBy(desc(buildRuns.createdAt))
+    .get();
+}
+
+function resolveProjectArtifactDir(projectId: number): string | null {
+  const baseDir = path.resolve(getArtifactsBaseDir());
+  const targetDir = path.resolve(baseDir, String(projectId));
+  if (!targetDir.startsWith(baseDir + path.sep)) {
+    return null;
+  }
+  return targetDir;
+}
+
+const MAX_AUTO_VERSIONS_PER_PROJECT = 30;
+const MAX_SNAPSHOT_NODES = 500;
+const MAX_SNAPSHOT_EDGES = 1500;
+const MAX_SNAPSHOT_PINS = 500;
+
+function getTraceId(req: express.Request): string {
+  return (req as express.Request & { traceId?: string }).traceId || 'no-trace';
+}
+
+function safeParseJsonArray<T>(
+  raw: string | null | undefined,
+  context: string,
+  meta?: Record<string, unknown>
+): { items: T[]; corrupted: boolean } {
+  if (!raw) return { items: [], corrupted: false };
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) {
+      serverLog('WARN', 'JSON_PARSE', `${context}: expected array, got ${typeof parsed}`, meta);
+      return { items: [], corrupted: true };
+    }
+    return { items: parsed as T[], corrupted: false };
+  } catch (err) {
+    serverLog('ERROR', 'JSON_PARSE', `${context}: malformed JSON (${(err as Error).message})`, meta);
+    return { items: [], corrupted: true };
+  }
+}
+
+function sanitizeNodes(raw: unknown[]): SchematicNode[] {
+  const out: SchematicNode[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const n = item as Partial<SchematicNode>;
+    if (typeof n.id !== 'string' || !n.id.trim() || typeof n.type !== 'string') continue;
+    const nodeObj = item as SchematicNode;
+    out.push({
+      ...nodeObj,
+      domain: getNodeDomain(nodeObj),
+      vlnv: nodeObj.vlnv || getBlockLibraryItem(nodeObj.type)?.vlnv,
+      pins: Array.isArray(nodeObj.pins) ? nodeObj.pins : [],
+      config: nodeObj.config && typeof nodeObj.config === 'object' ? nodeObj.config : {},
+    });
+  }
+  return out;
+}
+
+function sanitizeEdges(raw: unknown[]): SchematicEdge[] {
+  const out: SchematicEdge[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const e = item as Partial<SchematicEdge>;
+    if (
+      typeof e.id !== 'string' ||
+      typeof e.source !== 'string' ||
+      typeof e.target !== 'string' ||
+      typeof e.sourceHandle !== 'string' ||
+      typeof e.targetHandle !== 'string'
+    ) {
+      continue;
+    }
+    out.push(item as SchematicEdge);
+  }
+  return out;
+}
+
+function sanitizePins(
+  raw: unknown[]
+): Array<Omit<PinMapping, 'id' | 'projectId'>> {
+  const out: Array<Omit<PinMapping, 'id' | 'projectId'>> = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const p = item as Partial<PinMapping>;
+    if (!p.ebazPin || !p.signalName) continue;
+    out.push({
+      nodeId: String(p.nodeId || 'board_io'),
+      signalName: String(p.signalName),
+      ebazPin: String(p.ebazPin),
+      headerGroup: String(p.headerGroup || 'DATA1') as PinMapping['headerGroup'],
+      ioStandard: String(p.ioStandard || 'LVCMOS33'),
+      direction: p.direction === 'in' || p.direction === 'inout' ? p.direction : 'out',
+    });
+  }
+  return out;
+}
+
+function toVersionMetadata(row: typeof projectVersions.$inferSelect): ProjectVersionRecord {
+  const source: ProjectVersionSource =
+    row.source === 'auto_vivado' ||
+    row.source === 'auto_vitis' ||
+    row.source === 'auto_restore'
+      ? row.source
+      : 'manual';
+  return {
+    id: row.id,
+    projectId: row.projectId,
+    label: row.label,
+    note: row.note,
+    source,
+    blockCount: row.blockCount,
+    netCount: row.netCount,
+    pinCount: row.pinCount,
+    createdAt: row.createdAt,
+  };
+}
+
+function createProjectSnapshot(
+  projectId: number,
+  label: string,
+  note: string,
+  source: ProjectVersionSource,
+  traceId?: string
+): ProjectVersionRecord {
+  const tx = sqlite.transaction(() => {
+    const graphRow = db
+      .select()
+      .from(projectGraphs)
+      .where(eq(projectGraphs.projectId, projectId))
+      .get();
+    const { items: rawNodes } = safeParseJsonArray<unknown>(
+      graphRow?.nodesJson,
+      'createProjectSnapshot.nodesJson',
+      { projectId, traceId }
+    );
+    const { items: rawEdges } = safeParseJsonArray<unknown>(
+      graphRow?.edgesJson,
+      'createProjectSnapshot.edgesJson',
+      { projectId, traceId }
+    );
+    const nodes = sanitizeNodes(rawNodes);
+    const edges = sanitizeEdges(rawEdges);
+    const pins = db
+      .select()
+      .from(pinMappings)
+      .where(eq(pinMappings.projectId, projectId))
+      .all() as PinMapping[];
+    const normalizedPins = sanitizePins(pins);
+
+    const inserted = db
+      .insert(projectVersions)
+      .values({
+        projectId,
+        label: label.trim().slice(0, 100),
+        note: note.trim().slice(0, 500),
+        source,
+        nodesJson: JSON.stringify(nodes),
+        edgesJson: JSON.stringify(edges),
+        pinsJson: JSON.stringify(normalizedPins),
+        blockCount: nodes.length,
+        netCount: edges.length,
+        pinCount: normalizedPins.length,
+        createdAt: new Date().toISOString(),
+      })
+      .returning()
+      .get();
+
+    let prunedCount = 0;
+    if (source !== 'manual') {
+      const autoRows = db
+        .select({ id: projectVersions.id })
+        .from(projectVersions)
+        .where(and(eq(projectVersions.projectId, projectId), ne(projectVersions.source, 'manual')))
+        .orderBy(desc(projectVersions.id))
+        .all();
+      for (const stale of autoRows.slice(MAX_AUTO_VERSIONS_PER_PROJECT)) {
+        db.delete(projectVersions).where(eq(projectVersions.id, stale.id)).run();
+        prunedCount += 1;
+      }
+    }
+
+    return { record: toVersionMetadata(inserted), prunedCount };
+  });
+
+  const { record, prunedCount } = tx();
+  serverLog('INFO', 'VERSION', `Created ${source} snapshot #${record.id} "${record.label}"`, {
+    traceId,
+    projectId,
+    versionId: record.id,
+    blocks: record.blockCount,
+    nets: record.netCount,
+    pins: record.pinCount,
+    ...(prunedCount > 0 ? { prunedAutoSnapshots: prunedCount } : {}),
+  });
+  return record;
+}
 
 apiRouter.get('/health', (_req, res) => {
   res.json({ ok: true, service: 'ZYNQ Programmable Studio Toolchain Backend' });
@@ -193,62 +404,81 @@ apiRouter.post('/projects', (req, res) => {
 });
 
 apiRouter.post('/projects/:id/duplicate', (req, res) => {
-  const id = Number(req.params.id);
+  const id = parseIdParam(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Invalid project ID' });
+    return;
+  }
+  const traceId = getTraceId(req);
   const src = db.select().from(projects).where(eq(projects.id, id)).get();
   if (!src) {
     res.status(404).json({ error: 'Project not found' });
     return;
   }
 
-  const now = new Date().toISOString();
-  const copy = db
-    .insert(projects)
-    .values({
-      name: `${src.name}_copy`,
-      description: src.description,
-      targetBoard: src.targetBoard,
-      osType: src.osType,
-      clockFreqMhz: src.clockFreqMhz,
-      sshHost: src.sshHost,
-      uartPort: src.uartPort,
-      jtagServer: src.jtagServer || 'tcp:127.0.0.1:3121',
-      toolchainMode: src.toolchainMode,
-      status: 'draft',
-      createdAt: now,
-      updatedAt: now,
-    })
-    .returning()
-    .get();
+  const copyTx = sqlite.transaction(() => {
+    const now = new Date().toISOString();
+    const copy = db
+      .insert(projects)
+      .values({
+        name: `${src.name}_copy`,
+        description: src.description,
+        targetBoard: src.targetBoard,
+        osType: src.osType,
+        clockFreqMhz: src.clockFreqMhz,
+        sshHost: src.sshHost,
+        uartPort: src.uartPort,
+        jtagServer: src.jtagServer || 'tcp:127.0.0.1:3121',
+        toolchainMode: src.toolchainMode,
+        status: 'draft',
+        createdAt: now,
+        updatedAt: now,
+      })
+      .returning()
+      .get();
 
-  const srcGraph = db.select().from(projectGraphs).where(eq(projectGraphs.projectId, id)).get();
-  db.insert(projectGraphs)
-    .values({
-      projectId: copy.id,
-      nodesJson: srcGraph?.nodesJson ?? '[]',
-      edgesJson: srcGraph?.edgesJson ?? '[]',
-    })
-    .run();
-
-  const srcPins = db.select().from(pinMappings).where(eq(pinMappings.projectId, id)).all();
-  for (const pin of srcPins) {
-    db.insert(pinMappings)
+    const srcGraph = db.select().from(projectGraphs).where(eq(projectGraphs.projectId, id)).get();
+    db.insert(projectGraphs)
       .values({
         projectId: copy.id,
-        nodeId: pin.nodeId,
-        signalName: pin.signalName,
-        ebazPin: pin.ebazPin,
-        headerGroup: pin.headerGroup,
-        ioStandard: pin.ioStandard,
-        direction: pin.direction,
+        nodesJson: srcGraph?.nodesJson ?? '[]',
+        edgesJson: srcGraph?.edgesJson ?? '[]',
       })
       .run();
-  }
 
+    const srcPins = db.select().from(pinMappings).where(eq(pinMappings.projectId, id)).all();
+    for (const pin of srcPins) {
+      db.insert(pinMappings)
+        .values({
+          projectId: copy.id,
+          nodeId: pin.nodeId,
+          signalName: pin.signalName,
+          ebazPin: pin.ebazPin,
+          headerGroup: pin.headerGroup,
+          ioStandard: pin.ioStandard,
+          direction: pin.direction,
+        })
+        .run();
+    }
+    return copy;
+  });
+
+  const copy = copyTx();
+  serverLog('INFO', 'WORKSPACE', `Duplicated project #${id} -> #${copy.id}`, {
+    traceId,
+    sourceProjectId: id,
+    newProjectId: copy.id,
+  });
   res.status(201).json(copy);
 });
 
 apiRouter.get('/projects/:id', (req, res) => {
-  const id = Number(req.params.id);
+  const id = parseIdParam(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Invalid project ID' });
+    return;
+  }
+  const traceId = getTraceId(req);
   const project = db.select().from(projects).where(eq(projects.id, id)).get() as
     | ProjectRecord
     | undefined;
@@ -258,13 +488,16 @@ apiRouter.get('/projects/:id', (req, res) => {
   }
 
   const graphRow = db.select().from(projectGraphs).where(eq(projectGraphs.projectId, id)).get();
-  const rawNodes: SchematicNode[] = graphRow ? JSON.parse(graphRow.nodesJson) : [];
-  const nodes: SchematicNode[] = rawNodes.map((n) => ({
-    ...n,
-    domain: getNodeDomain(n),
-    vlnv: n.vlnv || getBlockLibraryItem(n.type)?.vlnv,
-  }));
-  const edges: SchematicEdge[] = graphRow ? JSON.parse(graphRow.edgesJson) : [];
+  const { items: rawNodes } = safeParseJsonArray<unknown>(graphRow?.nodesJson, 'GET /projects/:id nodesJson', {
+    projectId: id,
+    traceId,
+  });
+  const { items: rawEdges } = safeParseJsonArray<unknown>(graphRow?.edgesJson, 'GET /projects/:id edgesJson', {
+    projectId: id,
+    traceId,
+  });
+  const nodes = sanitizeNodes(rawNodes);
+  const edges = sanitizeEdges(rawEdges);
   const pins = db
     .select()
     .from(pinMappings)
@@ -290,7 +523,12 @@ apiRouter.get('/projects/:id', (req, res) => {
 });
 
 apiRouter.patch('/projects/:id', (req, res) => {
-  const id = Number(req.params.id);
+  const id = parseIdParam(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Invalid project ID' });
+    return;
+  }
+  const traceId = getTraceId(req);
   const existing = db.select().from(projects).where(eq(projects.id, id)).get();
   if (!existing) {
     res.status(404).json({ error: 'Project not found' });
@@ -298,15 +536,23 @@ apiRouter.patch('/projects/:id', (req, res) => {
   }
 
   const { name, description, sshHost, uartPort, jtagServer, clockFreqMhz, toolchainMode, status } = req.body ?? {};
+  const parsedClock = clockFreqMhz !== undefined ? Number(clockFreqMhz) : existing.clockFreqMhz;
+  const safeClock = Number.isFinite(parsedClock) && parsedClock > 0 && parsedClock <= 1000
+    ? parsedClock
+    : existing.clockFreqMhz;
+
   const updated = db
     .update(projects)
     .set({
-      name: typeof name === 'string' && name.trim() ? name.trim() : existing.name,
-      description: typeof description === 'string' ? description : existing.description,
-      sshHost: typeof sshHost === 'string' ? sshHost : existing.sshHost,
-      uartPort: typeof uartPort === 'string' ? uartPort : existing.uartPort,
-      jtagServer: typeof jtagServer === 'string' && jtagServer.trim() ? jtagServer.trim() : existing.jtagServer,
-      clockFreqMhz: clockFreqMhz !== undefined ? Number(clockFreqMhz) : existing.clockFreqMhz,
+      name: typeof name === 'string' && name.trim() ? name.trim().slice(0, 120) : existing.name,
+      description: typeof description === 'string' ? description.slice(0, 1000) : existing.description,
+      sshHost: typeof sshHost === 'string' ? sshHost.slice(0, 200) : existing.sshHost,
+      uartPort: typeof uartPort === 'string' ? uartPort.slice(0, 200) : existing.uartPort,
+      jtagServer:
+        typeof jtagServer === 'string' && jtagServer.trim()
+          ? jtagServer.trim().slice(0, 200)
+          : existing.jtagServer,
+      clockFreqMhz: safeClock,
       toolchainMode:
         toolchainMode === 'real' || toolchainMode === 'mock'
           ? toolchainMode
@@ -322,8 +568,16 @@ apiRouter.patch('/projects/:id', (req, res) => {
     .get() as ProjectRecord;
 
   const graphRow = db.select().from(projectGraphs).where(eq(projectGraphs.projectId, id)).get();
-  const nodes: SchematicNode[] = graphRow ? JSON.parse(graphRow.nodesJson) : [];
-  const edges: SchematicEdge[] = graphRow ? JSON.parse(graphRow.edgesJson) : [];
+  const { items: rawNodes } = safeParseJsonArray<unknown>(graphRow?.nodesJson, 'PATCH /projects/:id nodesJson', {
+    projectId: id,
+    traceId,
+  });
+  const { items: rawEdges } = safeParseJsonArray<unknown>(graphRow?.edgesJson, 'PATCH /projects/:id edgesJson', {
+    projectId: id,
+    traceId,
+  });
+  const nodes = sanitizeNodes(rawNodes);
+  const edges = sanitizeEdges(rawEdges);
   const pins = db.select().from(pinMappings).where(eq(pinMappings.projectId, id)).all() as PinMapping[];
 
   res.json({
@@ -333,18 +587,42 @@ apiRouter.patch('/projects/:id', (req, res) => {
 });
 
 apiRouter.delete('/projects/:id', (req, res) => {
-  const id = Number(req.params.id);
+  const id = parseIdParam(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Invalid project ID' });
+    return;
+  }
   const existing = db.select().from(projects).where(eq(projects.id, id)).get();
   if (!existing) {
     res.status(404).json({ error: 'Project not found' });
     return;
   }
+  const running = findRunningBuild(id);
+  if (running) {
+    res.status(409).json({
+      error: `Cannot delete project while build #${running.id} (${running.stage}) is still running.`,
+    });
+    return;
+  }
   db.delete(projects).where(eq(projects.id, id)).run();
+  const artifactDir = resolveProjectArtifactDir(id);
+  if (artifactDir && fs.existsSync(artifactDir)) {
+    try {
+      fs.rmSync(artifactDir, { recursive: true, force: true });
+    } catch (err) {
+      serverLog('WARN', 'WORKSPACE', `Failed to remove artifact dir ${artifactDir}: ${(err as Error).message}`);
+    }
+  }
   res.json({ deleted: true, id });
 });
 
 apiRouter.put('/projects/:id/graph', (req, res) => {
-  const id = Number(req.params.id);
+  const id = parseIdParam(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Invalid project ID' });
+    return;
+  }
+  const traceId = getTraceId(req);
   const project = db.select().from(projects).where(eq(projects.id, id)).get() as
     | ProjectRecord
     | undefined;
@@ -353,38 +631,66 @@ apiRouter.put('/projects/:id/graph', (req, res) => {
     return;
   }
 
-  const { nodes = [], edges = [] } = req.body ?? {};
-  const existingGraph = db
-    .select()
-    .from(projectGraphs)
-    .where(eq(projectGraphs.projectId, id))
-    .get();
+  const rawNodes = req.body?.nodes;
+  const rawEdges = req.body?.edges;
+  if (!Array.isArray(rawNodes) || !Array.isArray(rawEdges)) {
+    serverLog('WARN', 'GRAPH', 'Rejected PUT /graph with non-array payload', { traceId, projectId: id });
+    res.status(400).json({ error: 'nodes and edges must be arrays.', traceId });
+    return;
+  }
+  if (rawNodes.length > MAX_SNAPSHOT_NODES || rawEdges.length > MAX_SNAPSHOT_EDGES) {
+    res.status(400).json({
+      error: `Graph exceeds safety limit (max ${MAX_SNAPSHOT_NODES} blocks, ${MAX_SNAPSHOT_EDGES} nets).`,
+      traceId,
+    });
+    return;
+  }
 
+  const nodes = sanitizeNodes(rawNodes);
+  const edges = sanitizeEdges(rawEdges);
   const nodesJson = JSON.stringify(nodes);
   const edgesJson = JSON.stringify(edges);
 
-  if (existingGraph) {
-    db.update(projectGraphs)
-      .set({ nodesJson, edgesJson })
+  const saveTx = sqlite.transaction(() => {
+    const existingGraph = db
+      .select()
+      .from(projectGraphs)
       .where(eq(projectGraphs.projectId, id))
+      .get();
+    if (existingGraph) {
+      db.update(projectGraphs)
+        .set({ nodesJson, edgesJson })
+        .where(eq(projectGraphs.projectId, id))
+        .run();
+    } else {
+      db.insert(projectGraphs).values({ projectId: id, nodesJson, edgesJson }).run();
+    }
+    db.update(projects)
+      .set({ updatedAt: new Date().toISOString() })
+      .where(eq(projects.id, id))
       .run();
-  } else {
-    db.insert(projectGraphs).values({ projectId: id, nodesJson, edgesJson }).run();
-  }
-
-  db.update(projects)
-    .set({ updatedAt: new Date().toISOString() })
-    .where(eq(projects.id, id))
-    .run();
+  });
+  saveTx();
 
   const pins = db.select().from(pinMappings).where(eq(pinMappings.projectId, id)).all() as PinMapping[];
   const codegen = generateAllCode(project, nodes, edges, pins);
+  serverLog('DEBUG', 'GRAPH', `Saved graph for project #${id}`, {
+    traceId,
+    projectId: id,
+    blocks: nodes.length,
+    nets: edges.length,
+  });
 
   res.json({ ok: true, codegen });
 });
 
 apiRouter.put('/projects/:id/pins', (req, res) => {
-  const id = Number(req.params.id);
+  const id = parseIdParam(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Invalid project ID' });
+    return;
+  }
+  const traceId = getTraceId(req);
   const project = db.select().from(projects).where(eq(projects.id, id)).get() as
     | ProjectRecord
     | undefined;
@@ -393,23 +699,39 @@ apiRouter.put('/projects/:id/pins', (req, res) => {
     return;
   }
 
-  const { pins = [] } = req.body ?? {};
-  db.delete(pinMappings).where(eq(pinMappings.projectId, id)).run();
-
-  for (const p of pins) {
-    if (!p.ebazPin || !p.signalName) continue;
-    db.insert(pinMappings)
-      .values({
-        projectId: id,
-        nodeId: String(p.nodeId || 'board_io'),
-        signalName: String(p.signalName),
-        ebazPin: String(p.ebazPin),
-        headerGroup: String(p.headerGroup || 'DATA1'),
-        ioStandard: String(p.ioStandard || 'LVCMOS33'),
-        direction: p.direction === 'in' || p.direction === 'inout' ? p.direction : 'out',
-      })
-      .run();
+  const rawPins = req.body?.pins;
+  if (!Array.isArray(rawPins)) {
+    serverLog('WARN', 'PINS', 'Rejected PUT /pins with non-array payload', { traceId, projectId: id });
+    res.status(400).json({ error: 'pins must be an array.', traceId });
+    return;
   }
+  if (rawPins.length > MAX_SNAPSHOT_PINS) {
+    res.status(400).json({ error: `Pin list exceeds safety limit (max ${MAX_SNAPSHOT_PINS}).`, traceId });
+    return;
+  }
+
+  const cleanedPins = sanitizePins(rawPins);
+  const savePinsTx = sqlite.transaction(() => {
+    db.delete(pinMappings).where(eq(pinMappings.projectId, id)).run();
+    for (const p of cleanedPins) {
+      db.insert(pinMappings)
+        .values({
+          projectId: id,
+          nodeId: p.nodeId,
+          signalName: p.signalName,
+          ebazPin: p.ebazPin,
+          headerGroup: p.headerGroup,
+          ioStandard: p.ioStandard,
+          direction: p.direction,
+        })
+        .run();
+    }
+    db.update(projects)
+      .set({ updatedAt: new Date().toISOString() })
+      .where(eq(projects.id, id))
+      .run();
+  });
+  savePinsTx();
 
   const updatedPins = db
     .select()
@@ -418,20 +740,33 @@ apiRouter.put('/projects/:id/pins', (req, res) => {
     .all() as PinMapping[];
 
   const graphRow = db.select().from(projectGraphs).where(eq(projectGraphs.projectId, id)).get();
-  const nodes: SchematicNode[] = graphRow ? JSON.parse(graphRow.nodesJson) : [];
-  const edges: SchematicEdge[] = graphRow ? JSON.parse(graphRow.edgesJson) : [];
-
-  db.update(projects)
-    .set({ updatedAt: new Date().toISOString() })
-    .where(eq(projects.id, id))
-    .run();
-
+  const { items: rawNodes } = safeParseJsonArray<unknown>(graphRow?.nodesJson, 'PUT /pins nodesJson', {
+    projectId: id,
+    traceId,
+  });
+  const { items: rawEdges } = safeParseJsonArray<unknown>(graphRow?.edgesJson, 'PUT /pins edgesJson', {
+    projectId: id,
+    traceId,
+  });
+  const nodes = sanitizeNodes(rawNodes);
+  const edges = sanitizeEdges(rawEdges);
   const codegen = generateAllCode(project, nodes, edges, updatedPins);
+
+  serverLog('INFO', 'PINS', `Saved pin mappings for project #${id}`, {
+    traceId,
+    projectId: id,
+    pins: updatedPins.length,
+  });
   res.json({ pins: updatedPins, codegen });
 });
 
 apiRouter.get('/projects/:id/codegen', (req, res) => {
-  const id = Number(req.params.id);
+  const id = parseIdParam(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Invalid project ID' });
+    return;
+  }
+  const traceId = getTraceId(req);
   const project = db.select().from(projects).where(eq(projects.id, id)).get() as
     | ProjectRecord
     | undefined;
@@ -441,15 +776,27 @@ apiRouter.get('/projects/:id/codegen', (req, res) => {
   }
 
   const graphRow = db.select().from(projectGraphs).where(eq(projectGraphs.projectId, id)).get();
-  const nodes: SchematicNode[] = graphRow ? JSON.parse(graphRow.nodesJson) : [];
-  const edges: SchematicEdge[] = graphRow ? JSON.parse(graphRow.edgesJson) : [];
+  const { items: rawNodes } = safeParseJsonArray<unknown>(graphRow?.nodesJson, 'GET /codegen nodesJson', {
+    projectId: id,
+    traceId,
+  });
+  const { items: rawEdges } = safeParseJsonArray<unknown>(graphRow?.edgesJson, 'GET /codegen edgesJson', {
+    projectId: id,
+    traceId,
+  });
+  const nodes = sanitizeNodes(rawNodes);
+  const edges = sanitizeEdges(rawEdges);
   const pins = db.select().from(pinMappings).where(eq(pinMappings.projectId, id)).all() as PinMapping[];
 
   res.json(generateAllCode(project, nodes, edges, pins));
 });
 
 apiRouter.post('/projects/:id/import-hwh', (req, res) => {
-  const id = Number(req.params.id);
+  const id = parseIdParam(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Invalid project ID' });
+    return;
+  }
   const project = db.select().from(projects).where(eq(projects.id, id)).get() as
     | ProjectRecord
     | undefined;
@@ -466,7 +813,16 @@ apiRouter.post('/projects/:id/import-hwh', (req, res) => {
   const lowerName = String(filename).toLowerCase();
   const isBit = lowerName.endsWith('.bit');
   const projSafe = project.name.replace(/[^a-zA-Z0-9_]/g, '_');
-  const buildDir = path.join(getArtifactsBaseDir(), String(id), 'build');
+  const artifactDir = resolveProjectArtifactDir(id);
+  if (!artifactDir) {
+    res.status(400).json({ error: 'Invalid artifact directory path.' });
+    return;
+  }
+  const buildDir = path.resolve(artifactDir, 'build');
+  if (!buildDir.startsWith(artifactDir + path.sep)) {
+    res.status(400).json({ error: 'Invalid build directory path.' });
+    return;
+  }
   fs.mkdirSync(buildDir, { recursive: true });
 
   let parsedLabel = String(filename).replace(/\.(hwh|bit|xml)$/i, '');
@@ -606,10 +962,22 @@ apiRouter.post('/projects/:id/import-hwh', (req, res) => {
 });
 
 apiRouter.post('/projects/:id/build/vivado', (req, res) => {
-  const id = Number(req.params.id);
+  const id = parseIdParam(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Invalid project ID' });
+    return;
+  }
   const project = db.select().from(projects).where(eq(projects.id, id)).get();
   if (!project) {
     res.status(404).json({ error: 'Project not found' });
+    return;
+  }
+  const active = findRunningBuild(id);
+  if (active) {
+    res.status(409).json({
+      error: `Another job is already running on this project (build #${active.id}: ${active.stage}). Wait for it to finish before starting a new Vivado build.`,
+      activeBuildId: active.id,
+    });
     return;
   }
 
@@ -625,6 +993,17 @@ apiRouter.post('/projects/:id/build/vivado', (req, res) => {
     .returning()
     .get();
 
+  try {
+    createProjectSnapshot(
+      id,
+      `Auto: Before Vivado Build #${run.id}`,
+      'Automatic snapshot captured when starting Vivado bitstream synthesis.',
+      'auto_vivado'
+    );
+  } catch (err) {
+    serverLog('WARN', 'VERSION', `Auto-snapshot skipped for build #${run.id}: ${(err as Error).message}`);
+  }
+
   serverLog('INFO', 'BUILD', `Queued Vivado build #${run.id}`, {
     projectId: id,
     mode: project.toolchainMode,
@@ -638,10 +1017,22 @@ apiRouter.post('/projects/:id/build/vivado', (req, res) => {
 });
 
 apiRouter.post('/projects/:id/build/vitis', (req, res) => {
-  const id = Number(req.params.id);
+  const id = parseIdParam(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Invalid project ID' });
+    return;
+  }
   const project = db.select().from(projects).where(eq(projects.id, id)).get();
   if (!project) {
     res.status(404).json({ error: 'Project not found' });
+    return;
+  }
+  const active = findRunningBuild(id);
+  if (active) {
+    res.status(409).json({
+      error: `Another job is already running on this project (build #${active.id}: ${active.stage}). Wait for it to finish before starting a new SDK build.`,
+      activeBuildId: active.id,
+    });
     return;
   }
 
@@ -657,6 +1048,17 @@ apiRouter.post('/projects/:id/build/vitis', (req, res) => {
     .returning()
     .get();
 
+  try {
+    createProjectSnapshot(
+      id,
+      `Auto: Before SDK Build #${run.id}`,
+      'Automatic snapshot captured when starting C/C++ FreeRTOS SDK build.',
+      'auto_vitis'
+    );
+  } catch (err) {
+    serverLog('WARN', 'VERSION', `Auto-snapshot skipped for SDK build #${run.id}: ${(err as Error).message}`);
+  }
+
   serverLog('INFO', 'BUILD', `Queued Vitis build #${run.id}`, {
     projectId: id,
     mode: project.toolchainMode,
@@ -670,10 +1072,22 @@ apiRouter.post('/projects/:id/build/vitis', (req, res) => {
 });
 
 apiRouter.post('/projects/:id/flash', (req, res) => {
-  const id = Number(req.params.id);
+  const id = parseIdParam(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Invalid project ID' });
+    return;
+  }
   const project = db.select().from(projects).where(eq(projects.id, id)).get();
   if (!project) {
     res.status(404).json({ error: 'Project not found' });
+    return;
+  }
+  const active = findRunningBuild(id);
+  if (active) {
+    res.status(409).json({
+      error: `Another job is already running on this project (build #${active.id}: ${active.stage}). Wait for it to finish before flashing.`,
+      activeBuildId: active.id,
+    });
     return;
   }
 
@@ -715,7 +1129,11 @@ apiRouter.post('/projects/:id/flash', (req, res) => {
 });
 
 apiRouter.get('/projects/:id/builds', (req, res) => {
-  const id = Number(req.params.id);
+  const id = parseIdParam(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Invalid project ID' });
+    return;
+  }
   const builds = db
     .select()
     .from(buildRuns)
@@ -725,8 +1143,283 @@ apiRouter.get('/projects/:id/builds', (req, res) => {
   res.json(builds);
 });
 
+apiRouter.get('/projects/:id/versions', (req, res) => {
+  const id = parseIdParam(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Invalid project ID' });
+    return;
+  }
+  const project = db.select().from(projects).where(eq(projects.id, id)).get();
+  if (!project) {
+    res.status(404).json({ error: 'Project not found' });
+    return;
+  }
+  const rows = db
+    .select()
+    .from(projectVersions)
+    .where(eq(projectVersions.projectId, id))
+    .orderBy(desc(projectVersions.id))
+    .all();
+  res.json(rows.map(toVersionMetadata));
+});
+
+apiRouter.post('/projects/:id/versions', (req, res) => {
+  const id = parseIdParam(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Invalid project ID' });
+    return;
+  }
+  const traceId = getTraceId(req);
+  const project = db.select().from(projects).where(eq(projects.id, id)).get();
+  if (!project) {
+    res.status(404).json({ error: 'Project not found' });
+    return;
+  }
+  const rawLabel = typeof req.body?.label === 'string' ? req.body.label.trim() : '';
+  const rawNote = typeof req.body?.note === 'string' ? req.body.note.trim() : '';
+  if (!rawLabel) {
+    res.status(400).json({ error: 'Version label is required.', traceId });
+    return;
+  }
+  try {
+    const saved = createProjectSnapshot(id, rawLabel, rawNote, 'manual', traceId);
+    res.status(201).json(saved);
+  } catch (err) {
+    serverLog('ERROR', 'VERSION', `Failed to save manual snapshot for project #${id}: ${(err as Error).message}`, {
+      traceId,
+      projectId: id,
+    });
+    res.status(500).json({ error: 'Failed to save version snapshot.', traceId });
+  }
+});
+
+apiRouter.post('/projects/:id/versions/:versionId/restore', (req, res) => {
+  const id = parseIdParam(req.params.id);
+  const versionId = parseIdParam(req.params.versionId);
+  if (!id || !versionId) {
+    res.status(400).json({ error: 'Invalid project or version ID' });
+    return;
+  }
+  const traceId = getTraceId(req);
+  const project = db.select().from(projects).where(eq(projects.id, id)).get() as
+    | ProjectRecord
+    | undefined;
+  if (!project) {
+    res.status(404).json({ error: 'Project not found' });
+    return;
+  }
+  const active = findRunningBuild(id);
+  if (active) {
+    serverLog('WARN', 'VERSION', `Blocked restore of version #${versionId} while build #${active.id} is running`, {
+      traceId,
+      projectId: id,
+      versionId,
+      activeBuildId: active.id,
+      activeStage: active.stage,
+    });
+    res.status(409).json({
+      error: `Cannot restore a version while build #${active.id} (${active.stage}) is still running.`,
+      traceId,
+    });
+    return;
+  }
+  const versionRow = db
+    .select()
+    .from(projectVersions)
+    .where(and(eq(projectVersions.id, versionId), eq(projectVersions.projectId, id)))
+    .get();
+  if (!versionRow) {
+    res.status(404).json({ error: 'Version snapshot not found', traceId });
+    return;
+  }
+
+  let parsedNodes: SchematicNode[];
+  let parsedEdges: SchematicEdge[];
+  let parsedPins: Array<Omit<PinMapping, 'id' | 'projectId'>>;
+  try {
+    const rawNodes = JSON.parse(versionRow.nodesJson);
+    const rawEdges = JSON.parse(versionRow.edgesJson);
+    const rawPins = JSON.parse(versionRow.pinsJson);
+    if (!Array.isArray(rawNodes) || !Array.isArray(rawEdges) || !Array.isArray(rawPins)) {
+      throw new Error('Snapshot payload is not an array');
+    }
+    parsedNodes = sanitizeNodes(rawNodes);
+    parsedEdges = sanitizeEdges(rawEdges);
+    parsedPins = sanitizePins(rawPins);
+  } catch (err) {
+    serverLog('ERROR', 'VERSION', `Snapshot #${versionId} is corrupted: ${(err as Error).message}`, {
+      traceId,
+      projectId: id,
+      versionId,
+    });
+    res.status(500).json({ error: 'Snapshot data is corrupted and cannot be restored.', traceId });
+    return;
+  }
+
+  const createBackup = req.body?.createBackup !== false;
+  let backupVersion: ProjectVersionRecord | null = null;
+  let updatedProject: ProjectRecord;
+  try {
+    const atomicRestore = sqlite.transaction(() => {
+      if (createBackup) {
+        const curGraph = db
+          .select()
+          .from(projectGraphs)
+          .where(eq(projectGraphs.projectId, id))
+          .get();
+        const { items: curRawNodes } = safeParseJsonArray<unknown>(curGraph?.nodesJson, 'restore.backup.nodesJson', {
+          projectId: id,
+          traceId,
+        });
+        const { items: curRawEdges } = safeParseJsonArray<unknown>(curGraph?.edgesJson, 'restore.backup.edgesJson', {
+          projectId: id,
+          traceId,
+        });
+        const curNodes = sanitizeNodes(curRawNodes);
+        const curEdges = sanitizeEdges(curRawEdges);
+        const curPins = sanitizePins(
+          db.select().from(pinMappings).where(eq(pinMappings.projectId, id)).all()
+        );
+        const bkpRow = db
+          .insert(projectVersions)
+          .values({
+            projectId: id,
+            label: `Auto: Before restoring "${versionRow.label.slice(0, 48)}"`.slice(0, 100),
+            note: 'Safety backup saved automatically right before restoring an earlier version.',
+            source: 'auto_restore',
+            nodesJson: JSON.stringify(curNodes),
+            edgesJson: JSON.stringify(curEdges),
+            pinsJson: JSON.stringify(curPins),
+            blockCount: curNodes.length,
+            netCount: curEdges.length,
+            pinCount: curPins.length,
+            createdAt: new Date().toISOString(),
+          })
+          .returning()
+          .get();
+        backupVersion = toVersionMetadata(bkpRow);
+
+        const autoRows = db
+          .select({ id: projectVersions.id })
+          .from(projectVersions)
+          .where(and(eq(projectVersions.projectId, id), ne(projectVersions.source, 'manual')))
+          .orderBy(desc(projectVersions.id))
+          .all();
+        for (const stale of autoRows.slice(MAX_AUTO_VERSIONS_PER_PROJECT)) {
+          db.delete(projectVersions).where(eq(projectVersions.id, stale.id)).run();
+        }
+      }
+
+      const existingGraph = db
+        .select()
+        .from(projectGraphs)
+        .where(eq(projectGraphs.projectId, id))
+        .get();
+      const nodesJson = JSON.stringify(parsedNodes);
+      const edgesJson = JSON.stringify(parsedEdges);
+      if (existingGraph) {
+        db.update(projectGraphs)
+          .set({ nodesJson, edgesJson })
+          .where(eq(projectGraphs.projectId, id))
+          .run();
+      } else {
+        db.insert(projectGraphs).values({ projectId: id, nodesJson, edgesJson }).run();
+      }
+
+      db.delete(pinMappings).where(eq(pinMappings.projectId, id)).run();
+      for (const p of parsedPins) {
+        db.insert(pinMappings)
+          .values({
+            projectId: id,
+            nodeId: p.nodeId,
+            signalName: p.signalName,
+            ebazPin: p.ebazPin,
+            headerGroup: p.headerGroup,
+            ioStandard: p.ioStandard,
+            direction: p.direction,
+          })
+          .run();
+      }
+
+      return db
+        .update(projects)
+        .set({ updatedAt: new Date().toISOString() })
+        .where(eq(projects.id, id))
+        .returning()
+        .get() as ProjectRecord;
+    });
+
+    updatedProject = atomicRestore();
+  } catch (err) {
+    serverLog('ERROR', 'VERSION', `Atomic restore failed for version #${versionId}: ${(err as Error).message}`, {
+      traceId,
+      projectId: id,
+      versionId,
+    });
+    res.status(500).json({ error: 'Restore transaction failed; existing project state was preserved.', traceId });
+    return;
+  }
+
+  const restoredPins = db
+    .select()
+    .from(pinMappings)
+    .where(eq(pinMappings.projectId, id))
+    .all() as PinMapping[];
+  const codegen = generateAllCode(updatedProject, parsedNodes, parsedEdges, restoredPins);
+
+  serverLog('INFO', 'VERSION', `Restored snapshot #${versionId} "${versionRow.label}"`, {
+    traceId,
+    projectId: id,
+    versionId,
+    backupVersionId: (backupVersion as ProjectVersionRecord | null)?.id ?? null,
+    blocks: parsedNodes.length,
+    nets: parsedEdges.length,
+    pins: restoredPins.length,
+  });
+
+  res.json({
+    restoredVersion: toVersionMetadata(versionRow),
+    backupVersion,
+    project: updatedProject,
+    nodes: parsedNodes,
+    edges: parsedEdges,
+    pins: restoredPins,
+    codegen,
+  });
+});
+
+apiRouter.delete('/projects/:id/versions/:versionId', (req, res) => {
+  const id = parseIdParam(req.params.id);
+  const versionId = parseIdParam(req.params.versionId);
+  if (!id || !versionId) {
+    res.status(400).json({ error: 'Invalid project or version ID' });
+    return;
+  }
+  const traceId = getTraceId(req);
+  const existing = db
+    .select({ id: projectVersions.id, label: projectVersions.label })
+    .from(projectVersions)
+    .where(and(eq(projectVersions.id, versionId), eq(projectVersions.projectId, id)))
+    .get();
+  if (!existing) {
+    res.status(404).json({ error: 'Version snapshot not found', traceId });
+    return;
+  }
+  db.delete(projectVersions).where(eq(projectVersions.id, versionId)).run();
+  serverLog('INFO', 'VERSION', `Deleted snapshot #${versionId} "${existing.label}"`, {
+    traceId,
+    projectId: id,
+    versionId,
+  });
+  res.json({ deleted: true, id: versionId });
+});
+
 apiRouter.get('/builds/:buildId/stream', (req, res) => {
-  const buildId = Number(req.params.buildId);
+  const buildId = parseIdParam(req.params.buildId);
+  if (!buildId) {
+    res.status(400).json({ error: 'Invalid build ID' });
+    return;
+  }
   const build = db.select().from(buildRuns).where(eq(buildRuns.id, buildId)).get();
 
   if (!build) {

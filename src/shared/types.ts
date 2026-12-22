@@ -238,6 +238,34 @@ export interface JtagProbeScanResponse {
   error?: string;
 }
 
+export type ProjectVersionSource =
+  | 'manual'
+  | 'auto_vivado'
+  | 'auto_vitis'
+  | 'auto_restore';
+
+export interface ProjectVersionRecord {
+  id: number;
+  projectId: number;
+  label: string;
+  note: string;
+  source: ProjectVersionSource;
+  blockCount: number;
+  netCount: number;
+  pinCount: number;
+  createdAt: string;
+}
+
+export interface ProjectVersionRestoreResponse {
+  restoredVersion: ProjectVersionRecord;
+  backupVersion: ProjectVersionRecord | null;
+  project: ProjectRecord;
+  nodes: SchematicNode[];
+  edges: SchematicEdge[];
+  pins: PinMapping[];
+  codegen: CodegenBundle;
+}
+
 export interface ProjectDetailResponse {
   project: ProjectRecord;
   nodes: SchematicNode[];
