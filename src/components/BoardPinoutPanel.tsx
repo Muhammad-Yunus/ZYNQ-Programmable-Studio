@@ -331,7 +331,7 @@ export default function BoardPinoutPanel({
         >
           {/* Perspective EBAZ4205 PCB cutout (transparent WebP matching 16:9 framing) */}
           <img
-            src="/assets/aistudio/ebaz4205-board_fd0f4588.webp"
+            src="/assets/ebaz4205-board.webp"
             alt="EBAZ4205 Zynq-7010 Board"
             referrerPolicy="no-referrer"
             style={{
