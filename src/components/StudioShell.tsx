@@ -1,12 +1,14 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Button, Spinner } from '@fluentui/react-components';
+import { Spinner } from '@fluentui/react-components';
 import {
   ArrowUpload16Regular,
   ChevronDown16Regular,
+  Code16Regular,
   DeveloperBoard20Regular,
   DeveloperBoard24Regular,
   Flash16Regular,
+  Flow16Regular,
   Flow20Regular,
   Folder20Regular,
   LayoutColumnTwo16Regular,
@@ -39,6 +41,7 @@ interface StudioShellProps {
   onFlashTarget?: () => void;
   onDeployRun?: () => void;
   isBuildRunning?: boolean;
+  hasBitstream?: boolean;
   activeBuildStage?: 'vivado' | 'vitis' | 'jtag_pl' | 'jtag_all' | null;
   deviceConnected?: boolean;
   rightActionsExtra?: ReactNode;
@@ -63,6 +66,7 @@ export default function StudioShell({
   onFlashTarget,
   onDeployRun,
   isBuildRunning = false,
+  hasBitstream = true,
   activeBuildStage = null,
   deviceConnected = false,
   rightActionsExtra,
@@ -71,6 +75,32 @@ export default function StudioShell({
 }: StudioShellProps) {
   const navigate = useNavigate();
   const [toolchainStatus, setToolchainStatus] = useState<ToolchainStatusResponse | null>(null);
+  const [deployMenuOpen, setDeployMenuOpen] = useState(false);
+  const deployMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (isBuildRunning) {
+      setDeployMenuOpen(false);
+    }
+  }, [isBuildRunning]);
+
+  useEffect(() => {
+    if (!deployMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (deployMenuRef.current && !deployMenuRef.current.contains(e.target as Node)) {
+        setDeployMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setDeployMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [deployMenuOpen]);
 
   useEffect(() => {
     let cancelled = false;
@@ -187,39 +217,41 @@ export default function StudioShell({
 
         {/* Center: View Mode Segmented Tabs (Canvas / Studio page only) */}
         {onChangeViewMode && (
-          <div className="flex items-center bg-[#DEC94A] border border-[#BFA90C] rounded-md p-0.5 shrink-0">
+          <div className="flex items-center h-[28px] bg-[#DEC94A] border border-[#BFA90C] rounded-md p-[1px] shrink-0">
             <button
               type="button"
               onClick={() => onChangeViewMode('graph')}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-[12px] font-medium transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center gap-1.5 h-[24px] px-2.5 rounded text-[12px] font-medium transition-colors whitespace-nowrap ${
                 viewMode === 'graph'
                   ? 'bg-white text-[#1F1B06] font-semibold shadow-2xs'
                   : 'text-[#353004] hover:bg-[#FAF5D4]/60'
               }`}
             >
+              <Flow16Regular className="w-4 h-4 shrink-0" />
               <span>Node Graph</span>
             </button>
             <button
               type="button"
               onClick={() => onChangeViewMode('split')}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-[12px] font-medium transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center gap-1.5 h-[24px] px-2.5 rounded text-[12px] font-medium transition-colors whitespace-nowrap ${
                 viewMode === 'split'
                   ? 'bg-white text-[#1F1B06] font-semibold shadow-2xs'
                   : 'text-[#353004] hover:bg-[#FAF5D4]/60'
               }`}
             >
-              <LayoutColumnTwo16Regular />
+              <LayoutColumnTwo16Regular className="w-4 h-4 shrink-0" />
               <span>Split</span>
             </button>
             <button
               type="button"
               onClick={() => onChangeViewMode('code')}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-[12px] font-medium transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center gap-1.5 h-[24px] px-2.5 rounded text-[12px] font-medium transition-colors whitespace-nowrap ${
                 viewMode === 'code'
                   ? 'bg-white text-[#1F1B06] font-semibold shadow-2xs'
                   : 'text-[#353004] hover:bg-[#FAF5D4]/60'
               }`}
             >
+              <Code16Regular className="w-4 h-4 shrink-0" />
               <span>Code</span>
             </button>
           </div>
@@ -227,84 +259,168 @@ export default function StudioShell({
 
         {/* Right: Action Buttons */}
         <div className="flex items-center gap-1.5 shrink-0">
-          {rightActionsExtra}
-          {onUploadBitHwh && (
-            <Button
-              size="small"
-              appearance="outline"
-              icon={<ArrowUpload16Regular />}
-              onClick={onUploadBitHwh}
-              style={{
-                backgroundColor: 'rgba(255, 252, 232, 0.9)',
-                color: '#1F1B06',
-                borderColor: '#9E8D03',
-              }}
-            >
-              <span className="whitespace-nowrap">Upload .bit/.hwh</span>
-            </Button>
-          )}
           {onBuildSdk && (
-            <Button
-              size="small"
-              appearance="outline"
-              icon={activeBuildStage === 'vitis' ? <Spinner size="extra-tiny" /> : <Wrench16Regular />}
-              disabled={isBuildRunning}
+            <button
+              type="button"
+              disabled={isBuildRunning || !hasBitstream}
               onClick={onBuildSdk}
+              title={
+                !hasBitstream
+                  ? 'Generate the Vivado bitstream (or upload a .bit/.hwh file) first before building the C/C++ SDK'
+                  : 'Build FreeRTOS C/C++ firmware ELF and BOOT.BIN'
+              }
+              className="inline-flex items-center gap-1.5 h-[28px] px-2.5 rounded text-[12px] font-semibold transition-colors whitespace-nowrap"
               style={{
                 backgroundColor:
-                  activeBuildStage === 'vitis' ? '#FAF5D4' : 'rgba(255, 252, 232, 0.9)',
+                  activeBuildStage === 'vitis' ? '#FAF5D4' : 'rgba(255, 252, 232, 0.92)',
                 color: '#1F1B06',
-                borderColor: activeBuildStage === 'vitis' ? '#7D6F02' : '#9E8D03',
-                cursor: activeBuildStage === 'vitis' ? 'wait' : isBuildRunning ? 'not-allowed' : 'pointer',
-                opacity: isBuildRunning && activeBuildStage !== 'vitis' ? 0.55 : 1,
+                border: `1px solid ${activeBuildStage === 'vitis' ? '#7D6F02' : '#9E8D03'}`,
+                cursor:
+                  activeBuildStage === 'vitis'
+                    ? 'wait'
+                    : isBuildRunning || !hasBitstream
+                    ? 'not-allowed'
+                    : 'pointer',
+                opacity:
+                  (isBuildRunning && activeBuildStage !== 'vitis') ||
+                  (!hasBitstream && activeBuildStage !== 'vitis')
+                    ? 0.5
+                    : 1,
               }}
             >
-              <span className="whitespace-nowrap">
-                {activeBuildStage === 'vitis' ? 'Building SDK...' : 'Build (C/C++ SDK)'}
-              </span>
-            </Button>
+              {activeBuildStage === 'vitis' ? (
+                <Spinner size="extra-tiny" />
+              ) : (
+                <Wrench16Regular className="w-4 h-4 shrink-0" />
+              )}
+              <span>{activeBuildStage === 'vitis' ? 'Building SDK...' : 'Build (C/C++ SDK)'}</span>
+            </button>
           )}
-          {onFlashTarget && (
-            <Button
-              size="small"
-              appearance="outline"
-              icon={activeBuildStage === 'jtag_pl' ? <Spinner size="extra-tiny" /> : <Flash16Regular />}
-              disabled={isBuildRunning}
-              onClick={onFlashTarget}
-              title="Program PL Bitstream (.bit) via Xilinx JTAG Debug Probe (Vivado Hardware Manager / hw_server)"
-              style={{
-                backgroundColor: '#353004',
-                color: '#FCFAEB',
-                borderColor: '#353004',
-                cursor: activeBuildStage === 'jtag_pl' ? 'wait' : isBuildRunning ? 'not-allowed' : 'pointer',
-                opacity: isBuildRunning && activeBuildStage !== 'jtag_pl' ? 0.55 : 1,
-              }}
-            >
-              <span className="whitespace-nowrap">
-                {activeBuildStage === 'jtag_pl' ? 'Programming PL...' : 'Program PL (JTAG)'}
-              </span>
-            </Button>
+          {(onDeployRun || onFlashTarget || onUploadBitHwh) && (
+            <div ref={deployMenuRef} className="relative inline-flex items-stretch shrink-0">
+              <button
+                type="button"
+                disabled={isBuildRunning}
+                onClick={() => {
+                  setDeployMenuOpen(false);
+                  onDeployRun?.();
+                }}
+                title="Deploy PL Bitstream + ps7_init + FreeRTOS ELF via Vitis XSCT JTAG"
+                className="inline-flex items-center gap-1.5 h-[28px] pl-2.5 pr-2 rounded-l text-[12px] font-semibold transition-colors whitespace-nowrap"
+                style={{
+                  backgroundColor: '#1F1B06',
+                  color: '#FAF5D4',
+                  border: '1px solid #1F1B06',
+                  cursor:
+                    activeBuildStage === 'jtag_all' || activeBuildStage === 'jtag_pl'
+                      ? 'wait'
+                      : isBuildRunning
+                      ? 'not-allowed'
+                      : 'pointer',
+                  opacity:
+                    isBuildRunning &&
+                    activeBuildStage !== 'jtag_all' &&
+                    activeBuildStage !== 'jtag_pl'
+                      ? 0.55
+                      : 1,
+                }}
+              >
+                {activeBuildStage === 'jtag_all' || activeBuildStage === 'jtag_pl' ? (
+                  <Spinner size="extra-tiny" />
+                ) : (
+                  <Play16Regular className="w-4 h-4 shrink-0" />
+                )}
+                <span>
+                  {activeBuildStage === 'jtag_all'
+                    ? 'Deploying...'
+                    : activeBuildStage === 'jtag_pl'
+                    ? 'Programming PL...'
+                    : 'Deploy & Run'}
+                </span>
+              </button>
+
+              {(onFlashTarget || onUploadBitHwh) && (
+                <button
+                  type="button"
+                  disabled={isBuildRunning}
+                  aria-label="More deploy and bitstream actions"
+                  aria-haspopup="menu"
+                  aria-expanded={deployMenuOpen}
+                  onClick={() => setDeployMenuOpen((o) => !o)}
+                  title="More actions: Program PL, Upload .bit/.hwh"
+                  className="inline-flex items-center justify-center h-[28px] w-[24px] rounded-r transition-colors"
+                  style={{
+                    backgroundColor: deployMenuOpen ? '#353004' : '#1F1B06',
+                    color: '#FAF5D4',
+                    border: '1px solid #1F1B06',
+                    borderLeft: '1px solid rgba(250, 245, 212, 0.25)',
+                    cursor: isBuildRunning ? 'not-allowed' : 'pointer',
+                    opacity: isBuildRunning ? 0.55 : 1,
+                  }}
+                >
+                  <ChevronDown16Regular className="w-3.5 h-3.5" />
+                </button>
+              )}
+
+              {deployMenuOpen && (
+                <div
+                  role="menu"
+                  className="absolute right-0 top-[calc(100%+4px)] w-56 rounded-md bg-white border border-slate-200 shadow-lg py-1 z-50"
+                >
+                  {onFlashTarget && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setDeployMenuOpen(false);
+                        onFlashTarget();
+                      }}
+                      className="w-full px-3 py-1.5 text-left hover:bg-[#FAF5D4]/70 flex items-start gap-2.5 transition-colors"
+                    >
+                      <Flash16Regular className="w-4 h-4 text-[#494107] mt-0.5 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-[12px] font-semibold text-slate-900 leading-tight">
+                          Program PL
+                        </div>
+                        <div className="text-[10.5px] text-slate-500 leading-tight mt-0.5">
+                          Flash bitstream (.bit) only
+                        </div>
+                      </div>
+                    </button>
+                  )}
+                  {onFlashTarget && onUploadBitHwh && (
+                    <div className="my-1 border-t border-slate-100" />
+                  )}
+                  {onUploadBitHwh && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setDeployMenuOpen(false);
+                        onUploadBitHwh();
+                      }}
+                      className="w-full px-3 py-1.5 text-left hover:bg-[#FAF5D4]/70 flex items-start gap-2.5 transition-colors"
+                    >
+                      <ArrowUpload16Regular className="w-4 h-4 text-[#494107] mt-0.5 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-[12px] font-semibold text-slate-900 leading-tight">
+                          Upload .bit/.hwh
+                        </div>
+                        <div className="text-[10.5px] text-slate-500 leading-tight mt-0.5">
+                          Import prebuilt bitstream / handoff
+                        </div>
+                      </div>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
           )}
-          {onDeployRun && (
-            <Button
-              size="small"
-              appearance="primary"
-              icon={activeBuildStage === 'jtag_all' ? <Spinner size="extra-tiny" /> : <Play16Regular />}
-              disabled={isBuildRunning}
-              onClick={onDeployRun}
-              title="Deploy PL Bitstream + ps7_init + FreeRTOS ELF via Vitis XSCT JTAG Debug Probe"
-              style={{
-                backgroundColor: '#1F1B06',
-                color: '#FAF5D4',
-                borderColor: '#1F1B06',
-                cursor: activeBuildStage === 'jtag_all' ? 'wait' : isBuildRunning ? 'not-allowed' : 'pointer',
-                opacity: isBuildRunning && activeBuildStage !== 'jtag_all' ? 0.55 : 1,
-              }}
-            >
-              <span className="whitespace-nowrap">
-                {activeBuildStage === 'jtag_all' ? 'Deploying...' : 'Deploy & Run (JTAG)'}
-              </span>
-            </Button>
+          {rightActionsExtra && (
+            <>
+              <div className="h-4 w-px bg-[#9E8D03]/45 mx-0.5 shrink-0" />
+              {rightActionsExtra}
+            </>
           )}
         </div>
       </header>

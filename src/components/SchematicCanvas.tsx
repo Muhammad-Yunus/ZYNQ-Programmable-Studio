@@ -17,9 +17,12 @@ import {
   getPinSide,
   getSchematicBounds,
   getSchematicNodeHeight as getNodeHeight,
+  getSchematicPortPosition as getPortPosition,
+  SCHEMATIC_GRID as GRID,
   SCHEMATIC_NODE_FOOTER_H as NODE_FOOTER_H,
   SCHEMATIC_NODE_HEADER_H as NODE_HEADER_H,
   SCHEMATIC_NODE_WIDTH as NODE_WIDTH,
+  snapToGrid,
 } from '../shared/schematicLayout';
 import type {
   BlockImplementationBundle,
@@ -40,7 +43,7 @@ interface SchematicCanvasProps {
   selectedEdgeId: string | null;
   onSelectNode: (id: string | null) => void;
   onSelectEdge: (id: string | null) => void;
-  onInspectBlock?: (nodeId: string, focus: 'hw' | 'driver') => void;
+  onInspectBlock?: (nodeId: string, focus: 'config' | 'hw' | 'driver') => void;
   onNodesChange: (
     nextNodes: SchematicNode[],
     persist: boolean,
@@ -95,28 +98,6 @@ const SIGNAL_COLORS: Record<SignalType, string> = {
   gpio: '#10B981',
   irq: '#EF4444',
 };
-
-function getPortPosition(node: SchematicNode, pin: PinPort): { x: number; y: number } {
-  const w = node.width || NODE_WIDTH;
-  const h = getNodeHeight(node);
-  const side = getPinSide(pin);
-  const sameSide = node.pins.filter((p) => getPinSide(p) === side);
-  const idx = Math.max(
-    0,
-    sameSide.findIndex((p) => p.id === pin.id)
-  );
-  const count = sameSide.length || 1;
-  const startY = NODE_HEADER_H + 14;
-  const endY = h - NODE_FOOTER_H - 14;
-  const avail = Math.max(22, endY - startY);
-  const step = count > 1 ? avail / (count - 1) : 0;
-  const y = count === 1 ? startY + avail / 2 : startY + idx * step;
-
-  return {
-    x: side === 'left' ? node.x : node.x + w,
-    y: node.y + y,
-  };
-}
 
 type Pt = [number, number];
 
@@ -317,27 +298,29 @@ function pickFreeVerticalX(
   obs: ObstacleRect[],
   placed: PlacedSeg[]
 ): number {
-  const step = 10;
-  const maxTries = 28;
-  const clampedPref = Math.round(preferredX);
+  const step = GRID;
+  const maxTries = 20;
+  const clampedPref = snapToGrid(preferredX);
+  const lo = Math.ceil(Math.min(minBound, maxBound) / GRID) * GRID;
+  const hi = Math.floor(Math.max(minBound, maxBound) / GRID) * GRID;
   for (let i = 0; i <= maxTries; i++) {
     const offsets = i === 0 ? [0] : [i * step, -i * step];
     for (const off of offsets) {
       const cand = clampedPref + off;
-      if (cand < minBound || cand > maxBound) continue;
+      if (cand < lo || cand > hi) continue;
       if (vertHitsObstacle(cand, ya, yb, obs, 6).length > 0) continue;
-      if (!verticalTrackConflicts(cand, ya, yb, netKey, placed, 10)) {
+      if (!verticalTrackConflicts(cand, ya, yb, netKey, placed, GRID)) {
         return cand;
       }
     }
   }
-  // Relax bounds slightly if channel is tight, still avoiding obstacles
-  for (let i = 0; i <= 20; i++) {
+  // Relax bounds slightly if channel is tight, still avoiding obstacles on the grid
+  for (let i = 0; i <= 16; i++) {
     const offsets = i === 0 ? [0] : [i * step, -i * step];
     for (const off of offsets) {
       const cand = clampedPref + off;
       if (vertHitsObstacle(cand, ya, yb, obs, 4).length > 0) continue;
-      if (!verticalTrackConflicts(cand, ya, yb, netKey, placed, 8)) {
+      if (!verticalTrackConflicts(cand, ya, yb, netKey, placed, GRID)) {
         return cand;
       }
     }
@@ -354,12 +337,12 @@ function pickFreeHorizY(
   placed: PlacedSeg[],
   preferDir: -1 | 1 = 1
 ): number {
-  const step = 10;
-  const base = Math.round(preferredY);
-  for (let i = 0; i <= 36; i++) {
+  const step = GRID;
+  const base = snapToGrid(preferredY);
+  for (let i = 0; i <= 24; i++) {
     const cand = base + preferDir * i * step;
     if (horizHitsObstacle(xa, xb, cand, obs, 8).length > 0) continue;
-    if (!horizTrackConflicts(cand, xa, xb, netKey, placed, 10)) {
+    if (!horizTrackConflicts(cand, xa, xb, netKey, placed, GRID)) {
       return cand;
     }
   }
@@ -429,8 +412,8 @@ function routeAllEdgesOrthogonal(
       tgtPin,
       srcSide: getPinSide(srcPin),
       tgtSide: getPinSide(tgtPin),
-      sp: [Math.round(spObj.x), Math.round(spObj.y)],
-      tp: [Math.round(tpObj.x), Math.round(tpObj.y)],
+      sp: [snapToGrid(spObj.x), snapToGrid(spObj.y)],
+      tp: [snapToGrid(tpObj.x), snapToGrid(tpObj.y)],
       netKey: `${src.id}:${srcPin.id}`,
       isBus: isBusSignal(edge.signalType),
       color: SIGNAL_COLORS[edge.signalType] || '#2563EB',
@@ -458,7 +441,7 @@ function routeAllEdgesOrthogonal(
   const renderedEdges: RenderedEdge[] = [];
   const junctions: WireJunction[] = [];
 
-  const STUB = 22;
+  const STUB = GRID * 2; // 32px (2 grid cells)
 
   for (const group of orderedGroups) {
     const first = group[0];
@@ -492,8 +475,8 @@ function routeAllEdgesOrthogonal(
       // Keep multi-drop trunks near the source stub so they clear long left-side target labels
       const preferredX =
         forward.length > 1
-          ? Math.min(srcExitX + 4, minTargetEntryX)
-          : Math.round((srcExitX + minTargetEntryX) / 2);
+          ? snapToGrid(Math.min(srcExitX, minTargetEntryX))
+          : snapToGrid((srcExitX + minTargetEntryX) / 2);
 
       const minBound = Math.min(srcExitX, minTargetEntryX);
       const maxBound = Math.max(srcExitX, minTargetEntryX);
@@ -535,11 +518,13 @@ function routeAllEdgesOrthogonal(
           const blockBottom = Math.max(...allHits.map((h) => h.bottom));
           const avgY = (sp[1] + tp[1]) / 2;
           const goAbove = Math.abs(avgY - blockTop) <= Math.abs(blockBottom - avgY);
-          const prefCorridorY = goAbove ? blockTop - 22 : blockBottom + 22;
+          const prefCorridorY = goAbove
+            ? snapToGrid(blockTop - GRID * 2)
+            : snapToGrid(blockBottom + GRID * 2);
           const entryX = pickFreeVerticalX(
             tp[0] - STUB,
-            sharedTrunkX + 12,
-            tp[0] - 12,
+            sharedTrunkX + GRID,
+            tp[0] - GRID,
             Math.min(prefCorridorY, tp[1]),
             Math.max(prefCorridorY, tp[1]),
             netKey,
@@ -654,18 +639,19 @@ function routeAllEdgesOrthogonal(
         sharedTrunkX !== null && srcDir === 1 ? sharedTrunkX : sp[0] + srcDir * STUB;
       const exitX = pickFreeVerticalX(
         prefExitX,
-        Math.min(prefExitX - 40, prefExitX + 40),
-        Math.max(prefExitX - 40, prefExitX + 40),
+        prefExitX - GRID * 3,
+        prefExitX + GRID * 3,
         Math.min(sp[1], tp[1]),
         Math.max(sp[1], tp[1]),
         netKey,
         allObstacles.filter((r) => r.id !== item.src.id),
         placed
       );
+      const prefEntryX = tp[0] + tgtDir * STUB;
       const entryX = pickFreeVerticalX(
-        tp[0] + tgtDir * STUB,
-        Math.min(tp[0] + tgtDir * STUB - 40, tp[0] + tgtDir * STUB + 40),
-        Math.max(tp[0] + tgtDir * STUB - 40, tp[0] + tgtDir * STUB + 40),
+        prefEntryX,
+        prefEntryX - GRID * 3,
+        prefEntryX + GRID * 3,
         Math.min(sp[1], tp[1]),
         Math.max(sp[1], tp[1]),
         netKey,
@@ -676,13 +662,13 @@ function routeAllEdgesOrthogonal(
       let prefCorridorY: number;
       let dir: -1 | 1 = 1;
       if (hasVerticalGap) {
-        prefCorridorY = Math.round((midGapTop + midGapBottom) / 2);
+        prefCorridorY = snapToGrid((midGapTop + midGapBottom) / 2);
         dir = 1;
       } else if (preferAbove) {
-        prefCorridorY = Math.min(srcTop, tgtTop) - 24;
+        prefCorridorY = snapToGrid(Math.min(srcTop, tgtTop) - GRID * 2);
         dir = -1;
       } else {
-        prefCorridorY = Math.max(srcBottom, tgtBottom) + 24;
+        prefCorridorY = snapToGrid(Math.max(srcBottom, tgtBottom) + GRID * 2);
         dir = 1;
       }
 
@@ -1247,7 +1233,11 @@ export default function SchematicCanvas({
     const item = BLOCK_LIBRARY.find((b) => b.type === blockType);
     if (!item) return;
     const world = clientToWorld(e.clientX, e.clientY);
-    onDropLibraryBlock(item, world.x - NODE_WIDTH / 2, world.y - 40);
+    onDropLibraryBlock(
+      item,
+      Math.max(0, snapToGrid(world.x - NODE_WIDTH / 2)),
+      Math.max(0, snapToGrid(world.y - 48))
+    );
   };
 
   const handleAutoLayout = () => {
@@ -1286,9 +1276,9 @@ export default function SchematicCanvas({
       className="relative flex-1 h-full overflow-hidden select-none"
       style={{
         backgroundColor: '#F8F9FB',
-        backgroundImage: 'radial-gradient(#CBD5E1 1.15px, transparent 1.15px)',
-        backgroundSize: `${16 * zoom}px ${16 * zoom}px`,
-        backgroundPosition: `${pan.x}px ${pan.y}px`,
+        backgroundImage: 'radial-gradient(circle, #CBD5E1 1.15px, transparent 1.15px)',
+        backgroundSize: `${GRID * zoom}px ${GRID * zoom}px`,
+        backgroundPosition: `${pan.x - (GRID / 2) * zoom}px ${pan.y - (GRID / 2) * zoom}px`,
         cursor: isPanning ? 'grabbing' : toolMode === 'wire' ? 'crosshair' : 'default',
       }}
     >
@@ -1534,16 +1524,14 @@ export default function SchematicCanvas({
           })}
 
           {pendingWire && mouseWorld && (() => {
-            const sx = Math.round(pendingWire.x);
-            const sy = Math.round(pendingWire.y);
-            const tx = Math.round(mouseWorld.x);
-            const ty = Math.round(mouseWorld.y);
+            const sx = snapToGrid(pendingWire.x);
+            const sy = snapToGrid(pendingWire.y);
+            const tx = snapToGrid(mouseWorld.x);
+            const ty = snapToGrid(mouseWorld.y);
             const dir = pendingWire.side === 'left' ? -1 : 1;
-            const forward = (dir === 1 && tx >= sx + 24) || (dir === -1 && tx <= sx - 24);
-            const midX = forward ? Math.round((sx + tx) / 2) : sx + dir * 24;
-            const previewD = forward
-              ? `M ${sx} ${sy} L ${midX} ${sy} L ${midX} ${ty} L ${tx} ${ty}`
-              : `M ${sx} ${sy} L ${midX} ${sy} L ${midX} ${ty} L ${tx} ${ty}`;
+            const forward = (dir === 1 && tx >= sx + GRID * 2) || (dir === -1 && tx <= sx - GRID * 2);
+            const midX = forward ? snapToGrid((sx + tx) / 2) : sx + dir * GRID * 2;
+            const previewD = `M ${sx} ${sy} L ${midX} ${sy} L ${midX} ${ty} L ${tx} ${ty}`;
             const isBus = isBusSignal(pendingWire.signalType);
             return (
               <path
@@ -1565,6 +1553,7 @@ export default function SchematicCanvas({
           const domain = getNodeDomain(node);
           const bundle = bundleByNodeId.get(node.id);
           const isSelected = selectedNodeId === node.id;
+          const borderW = isSelected ? 2 : 1.25;
           const h = getNodeHeight(node);
           const w = node.width || NODE_WIDTH;
 
@@ -1575,7 +1564,7 @@ export default function SchematicCanvas({
               onDoubleClick={(e) => {
                 e.stopPropagation();
                 onSelectNode(node.id);
-                onInspectBlock?.(node.id, domain === 'pl' ? 'hw' : 'driver');
+                onInspectBlock?.(node.id, 'config');
               }}
               style={{
                 position: 'absolute',
@@ -1584,7 +1573,7 @@ export default function SchematicCanvas({
                 width: w,
                 height: h,
                 borderColor: isSelected ? '#0F172A' : tone.border,
-                borderWidth: isSelected ? 2 : 1.25,
+                borderWidth: borderW,
               }}
               className="bg-white rounded-md shadow-[0_2px_6px_rgba(15,23,42,0.06)] transition-shadow hover:shadow-[0_4px_10px_rgba(15,23,42,0.1)]"
             >
@@ -1706,8 +1695,8 @@ export default function SchematicCanvas({
                     title={`${pin.label} (${side === 'left' ? 'input / left' : 'output / right'}, ${pin.signalType})`}
                     style={{
                       position: 'absolute',
-                      left: relX - 5,
-                      top: relY - 5,
+                      left: relX - 5 - borderW,
+                      top: relY - 5 - borderW,
                       width: 10,
                       height: 10,
                       borderColor: color,

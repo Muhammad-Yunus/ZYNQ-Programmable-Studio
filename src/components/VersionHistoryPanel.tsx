@@ -24,6 +24,7 @@ interface VersionHistoryPanelProps {
   onSaveVersion: (label: string, note: string) => Promise<void>;
   onRestoreVersion: (version: ProjectVersionRecord) => Promise<void>;
   onDeleteVersion: (version: ProjectVersionRecord) => Promise<void>;
+  inModal?: boolean;
 }
 
 type FilterMode = 'all' | 'manual' | 'auto';
@@ -80,6 +81,7 @@ export default function VersionHistoryPanel({
   onSaveVersion,
   onRestoreVersion,
   onDeleteVersion,
+  inModal = false,
 }: VersionHistoryPanelProps) {
   const [label, setLabel] = useState('');
   const [note, setNote] = useState('');
@@ -179,22 +181,24 @@ export default function VersionHistoryPanel({
   };
 
   return (
-    <div className="p-3.5 flex flex-col gap-3.5 text-[12px] text-slate-800">
+    <div className={`${inModal ? 'p-5 gap-4' : 'p-3.5 gap-3.5'} flex flex-col text-[12px] text-slate-800`}>
       {/* Header summary */}
-      <div className="flex items-start justify-between gap-2">
-        <div>
-          <div className="flex items-center gap-1.5 text-[13px] font-semibold text-slate-900">
-            <History16Regular className="text-[#494107]" />
-            <span>Version History &amp; Snapshots</span>
+      {!inModal && (
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <div className="flex items-center gap-1.5 text-[13px] font-semibold text-slate-900">
+              <History16Regular className="text-[#494107]" />
+              <span>Version History &amp; Snapshots</span>
+            </div>
+            <p className="text-[11px] text-slate-500 mt-0.5 leading-snug">
+              Save named checkpoints of your schematic and EBAZ4205 pinout. Snapshots are also captured automatically before Vivado and SDK builds.
+            </p>
           </div>
-          <p className="text-[11px] text-slate-500 mt-0.5 leading-snug">
-            Save named checkpoints of your schematic and EBAZ4205 pinout. Snapshots are also captured automatically before Vivado and SDK builds.
-          </p>
+          <span className="shrink-0 text-[10.5px] font-medium text-slate-600 bg-slate-100 border border-slate-200 rounded px-2 py-0.5 whitespace-nowrap">
+            Current: {currentBlockCount}B · {currentNetCount}N · {currentPinCount}P
+          </span>
         </div>
-        <span className="shrink-0 text-[10.5px] font-medium text-slate-600 bg-slate-100 border border-slate-200 rounded px-2 py-0.5 whitespace-nowrap">
-          Current: {currentBlockCount}B · {currentNetCount}N · {currentPinCount}P
-        </span>
-      </div>
+      )}
 
       {/* Save new version form */}
       <form

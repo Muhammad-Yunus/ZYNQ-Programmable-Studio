@@ -1,8 +1,14 @@
 import type { PinPort, SchematicEdge, SchematicNode } from './types';
 
-export const SCHEMATIC_NODE_WIDTH = 172;
-export const SCHEMATIC_NODE_HEADER_H = 26;
-export const SCHEMATIC_NODE_FOOTER_H = 20;
+export const SCHEMATIC_GRID = 16;
+export const SCHEMATIC_NODE_WIDTH = 176; // 11 * 16
+export const SCHEMATIC_NODE_HEADER_H = 32; // 2 * 16
+export const SCHEMATIC_NODE_FOOTER_H = 24;
+export const SCHEMATIC_PORT_STEP_Y = 32; // 2 * 16
+
+export function snapToGrid(value: number): number {
+  return Math.round(value / SCHEMATIC_GRID) * SCHEMATIC_GRID;
+}
 
 /**
  * Enforce schematic flow convention: inputs always sit on the left,
@@ -21,9 +27,13 @@ export function normalizeNodePinSides(pins: PinPort[]): PinPort[] {
   });
 }
 
+/**
+ * Always returns an exact multiple of 32px (128, 160, 192, ...) so every
+ * block's vertical midpoint sits cleanly on a 16px grid line when centered.
+ */
 export function getSchematicNodeHeight(node: SchematicNode): number {
   const subtitleLines = node.subtitle ? node.subtitle.split('\n').length : 0;
-  const baseH = 94 + subtitleLines * 14;
+  const baseH = subtitleLines >= 2 ? 160 : 128;
   let leftCount = 0;
   let rightCount = 0;
   for (const p of node.pins || []) {
@@ -31,11 +41,36 @@ export function getSchematicNodeHeight(node: SchematicNode): number {
     else rightCount++;
   }
   const maxSidePins = Math.max(leftCount, rightCount);
-  const pinsH =
-    maxSidePins <= 1
-      ? 0
-      : SCHEMATIC_NODE_HEADER_H + SCHEMATIC_NODE_FOOTER_H + 28 + (maxSidePins - 1) * 24;
-  return Math.max(baseH, pinsH);
+  const pinsH = maxSidePins <= 1 ? 128 : 64 + maxSidePins * SCHEMATIC_PORT_STEP_Y;
+  const raw = Math.max(baseH, pinsH);
+  return Math.ceil(raw / 32) * 32;
+}
+
+/**
+ * Symmetrical grid-locked port position: because node heights are multiples
+ * of 32px and port pitch is 32px, every port lands on an exact 16px dot
+ * relative to node.x / node.y (and single-pin nodes align horizontally at h/2).
+ */
+export function getSchematicPortPosition(
+  node: SchematicNode,
+  pin: PinPort
+): { x: number; y: number } {
+  const w = node.width || SCHEMATIC_NODE_WIDTH;
+  const h = getSchematicNodeHeight(node);
+  const side = getPinSide(pin);
+  const sameSide = (node.pins || []).filter((p) => getPinSide(p) === side);
+  const idx = Math.max(
+    0,
+    sameSide.findIndex((p) => p.id === pin.id)
+  );
+  const count = sameSide.length || 1;
+  const centerY = h / 2;
+  const relY = centerY + (idx - (count - 1) / 2) * SCHEMATIC_PORT_STEP_Y;
+
+  return {
+    x: side === 'left' ? node.x : node.x + w,
+    y: node.y + relY,
+  };
 }
 
 export interface SchematicBounds {
@@ -75,7 +110,7 @@ export function getSchematicBounds(nodes: SchematicNode[]): SchematicBounds {
 
 export function hasCrampedOrOverlappingNodes(
   nodes: SchematicNode[],
-  minGap = 40
+  minGap = 48
 ): boolean {
   for (let i = 0; i < nodes.length; i++) {
     const a = nodes[i];
@@ -95,8 +130,8 @@ export function hasCrampedOrOverlappingNodes(
 }
 
 /**
- * Layered topological layout with generous routing gutters and vertical centering
- * per column so schematics stay balanced and free of overlapping labels/wires.
+ * Layered topological layout with symmetric 16px grid-aligned routing gutters
+ * and vertical centering per column so schematics stay balanced and crisp.
  */
 export function autoArrangeSchematicNodes(
   nodes: SchematicNode[],
@@ -148,8 +183,8 @@ export function autoArrangeSchematicNodes(
     yCenter.set(n.id, n.y + getSchematicNodeHeight(n) / 2);
   }
 
-  // 172px block + 116px horizontal wire & port-label gutter
-  const COL_X_STEP = 288;
+  // 176px block + 128px (8 grid cells) horizontal wire & port-label gutter
+  const COL_X_STEP = 304;
   const ROW_GAP = 64;
   const ORIGIN_X = 64;
   const ORIGIN_Y = 48;
@@ -188,17 +223,17 @@ export function autoArrangeSchematicNodes(
     }
   }
 
-  // Second pass: vertically center every column against the tallest column
+  // Second pass: vertically center every column against the tallest column on the grid
   const positioned = new Map<string, { x: number; y: number }>();
   for (let c = 0; c <= maxCol; c++) {
     const colNodes = orderedCols[c];
     if (colNodes.length === 0) continue;
     const totalH = colHeights[c];
     let curY = ORIGIN_Y + Math.max(0, (maxColHeight - totalH) / 2);
-    const snappedX = Math.round((ORIGIN_X + c * COL_X_STEP) / 16) * 16;
+    const snappedX = snapToGrid(ORIGIN_X + c * COL_X_STEP);
 
     for (const n of colNodes) {
-      const snappedY = Math.round(curY / 16) * 16;
+      const snappedY = snapToGrid(curY);
       positioned.set(n.id, { x: snappedX, y: snappedY });
       curY = snappedY + getSchematicNodeHeight(n) + ROW_GAP;
     }

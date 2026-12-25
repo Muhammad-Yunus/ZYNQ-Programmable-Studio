@@ -2,10 +2,12 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Spinner } from '@fluentui/react-components';
 import {
+  Branch16Regular,
   ChevronDown16Regular,
   ChevronUp16Regular,
   Code16Regular,
-  History16Regular,
+  Dismiss16Regular,
+  Settings20Regular,
 } from '@fluentui/react-icons';
 import { api } from '../api/client';
 import BlockLibraryDrawer from '../components/BlockLibraryDrawer';
@@ -29,7 +31,7 @@ import type {
   SchematicNode,
 } from '../shared/types';
 
-type RightPanelTab = 'pinout' | 'properties' | 'code' | 'settings' | 'versions';
+type RightPanelTab = 'pinout' | 'properties' | 'code';
 
 interface EditorSnapshot {
   nodes: SchematicNode[];
@@ -75,6 +77,8 @@ export default function StudioEditor() {
   const [viewMode, setViewMode] = useState<ViewMode>('split');
   const [rightTab, setRightTab] = useState<RightPanelTab>('code');
   const [activeRail, setActiveRail] = useState<RailSection>('graph');
+  const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [versionsModalOpen, setVersionsModalOpen] = useState(false);
   const [libraryCollapsed, setLibraryCollapsed] = useState(false);
 
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
@@ -159,9 +163,7 @@ export default function StudioEditor() {
       setTerminalCollapsed(false);
       setActiveRail('telemetry');
     } else if (tab === 'settings') {
-      setViewMode('split');
-      setRightTab('settings');
-      setActiveRail('settings');
+      setSettingsModalOpen(true);
     }
   }, [searchParams]);
 
@@ -519,15 +521,24 @@ export default function StudioEditor() {
   }, [applySnapshot, syncHistoryCounts]);
 
   const openSaveVersionPanel = useCallback(() => {
-    if (viewMode === 'code') {
-      setViewMode('split');
-    }
-    setRightTab('versions');
+    setSettingsModalOpen(false);
+    setVersionsModalOpen(true);
     setFocusSaveVersionSeq((n) => n + 1);
-  }, [viewMode]);
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (settingsModalOpen) {
+          setSettingsModalOpen(false);
+          return;
+        }
+        if (versionsModalOpen) {
+          setVersionsModalOpen(false);
+          return;
+        }
+      }
+
       const mod = e.ctrlKey || e.metaKey;
       if (!mod) return;
 
@@ -559,7 +570,7 @@ export default function StudioEditor() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleRedo, handleUndo, openSaveVersionPanel]);
+  }, [handleRedo, handleUndo, openSaveVersionPanel, settingsModalOpen, versionsModalOpen]);
 
   const handleNodesChange = useCallback(
     (
@@ -626,8 +637,8 @@ export default function StudioEditor() {
     (item: BlockLibraryItem, x?: number, y?: number) => {
       const cur = latestStateRef.current;
       pushHistory(false);
-      const posX = x ?? 180 + (cur.nodes.length % 4) * 48;
-      const posY = y ?? 120 + (cur.nodes.length % 3) * 48;
+      const posX = Math.max(0, Math.round((x ?? 192 + (cur.nodes.length % 4) * 48) / 16) * 16);
+      const posY = Math.max(0, Math.round((y ?? 128 + (cur.nodes.length % 3) * 48) / 16) * 16);
       const newNode = createNodeFromLibrary(item, cur.nodes, posX, posY);
       const nextNodes = [...cur.nodes, newNode];
       const newNodePins = buildDefaultPinsForNode(newNode, cur.pins, projectId, nextNodes);
@@ -952,6 +963,11 @@ export default function StudioEditor() {
   };
 
   const handleSelectRail = (section: RailSection) => {
+    if (section === 'settings') {
+      setVersionsModalOpen(false);
+      setSettingsModalOpen(true);
+      return;
+    }
     setActiveRail(section);
     if (section === 'projects') {
       navigate('/');
@@ -972,11 +988,6 @@ export default function StudioEditor() {
       setTerminalCollapsed(false);
       return;
     }
-    if (section === 'settings') {
-      if (viewMode === 'code') setViewMode('split');
-      setRightTab('settings');
-      return;
-    }
     if (section === 'graph') {
       if (viewMode === 'code') setViewMode('split');
     }
@@ -993,7 +1004,7 @@ export default function StudioEditor() {
   );
 
   const handleInspectBlock = useCallback(
-    (nodeId: string, focus: 'hw' | 'driver') => {
+    (nodeId: string, focus: 'config' | 'hw' | 'driver') => {
       setSelectedNodeId(nodeId);
       setSelectedEdgeId(null);
       setRequestedInspectorTab((prev) => ({ tab: focus, seq: (prev?.seq ?? 0) + 1 }));
@@ -1022,12 +1033,17 @@ export default function StudioEditor() {
     );
   }
 
+  const hasBitstream =
+    project.status === 'bitstream_ready' ||
+    project.status === 'deployed' ||
+    builds.some((b) => b.stage === 'vivado_bitstream' && b.status === 'success');
+
   return (
     <StudioShell
       allProjects={allProjects}
       activeProject={project}
       nodes={nodes}
-      activeRail={activeRail}
+      activeRail={settingsModalOpen ? 'settings' : activeRail}
       onSelectRail={handleSelectRail}
       viewMode={viewMode}
       onChangeViewMode={handleSwitchViewMode}
@@ -1040,8 +1056,29 @@ export default function StudioEditor() {
       onFlashTarget={() => void handleFlash('jtag_pl')}
       onDeployRun={() => void handleFlash('jtag_all')}
       isBuildRunning={isBuildRunning}
+      hasBitstream={hasBitstream}
       activeBuildStage={activeBuildStage}
       deviceConnected={serialConnected}
+      rightActionsExtra={
+        <button
+          type="button"
+          onClick={() => {
+            setSettingsModalOpen(false);
+            setVersionsModalOpen((open) => !open);
+          }}
+          title="Version History & Snapshots (Ctrl+S)"
+          className="inline-flex items-center gap-1.5 h-[28px] px-2.5 rounded text-[12px] font-medium transition-colors whitespace-nowrap"
+          style={{
+            backgroundColor: versionsModalOpen ? '#FFFFFF' : 'rgba(255, 252, 232, 0.72)',
+            color: '#1F1B06',
+            border: `1px solid ${versionsModalOpen ? '#1F1B06' : '#9E8D03'}`,
+            fontWeight: versionsModalOpen ? 600 : 500,
+          }}
+        >
+          <Branch16Regular className="w-4 h-4 shrink-0" />
+          <span>Versions{versions.length > 0 ? ` (${versions.length})` : ''}</span>
+        </button>
+      }
       sidebarDrawer={
         <BlockLibraryDrawer
           onAddBlock={(item) => handleAddBlock(item)}
@@ -1164,118 +1201,43 @@ export default function StudioEditor() {
                 isResizingRight ? 'select-none' : ''
               }`}
             >
-              {/* Right Panel Top Tabs */}
+              {/* Right Panel Top Tabs (Code, Board & Pinout, Node Properties only) */}
               <div className="h-9 px-2 border-b border-slate-200 bg-[#F8F9FB] flex items-center justify-between gap-1 shrink-0 overflow-x-auto">
                 <div className="flex items-center gap-1">
-                  {viewMode === 'graph' ? (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => setRightTab('pinout')}
-                        className={`px-2.5 py-1 rounded text-[12px] font-medium whitespace-nowrap ${
-                          rightTab === 'pinout'
-                            ? 'bg-white text-slate-900 font-semibold border border-slate-200'
-                            : 'text-slate-600 hover:text-slate-900'
-                        }`}
-                      >
-                        Board &amp; Pinout View
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setRightTab('code')}
-                        className={`px-2.5 py-1 rounded text-[12px] font-medium whitespace-nowrap ${
-                          rightTab === 'code'
-                            ? 'bg-white text-slate-900 font-semibold border border-slate-200'
-                            : 'text-slate-600 hover:text-slate-900'
-                        }`}
-                      >
-                        Code Representation
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setRightTab('settings')}
-                        className={`px-2.5 py-1 rounded text-[12px] font-medium whitespace-nowrap ${
-                          rightTab === 'settings'
-                            ? 'bg-white text-slate-900 font-semibold border border-slate-200'
-                            : 'text-slate-600 hover:text-slate-900'
-                        }`}
-                      >
-                        Target &amp; Flash Settings
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setRightTab('versions')}
-                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-[12px] font-medium whitespace-nowrap ${
-                          rightTab === 'versions'
-                            ? 'bg-white text-slate-900 font-semibold border border-slate-200'
-                            : 'text-slate-600 hover:text-slate-900'
-                        }`}
-                      >
-                        <History16Regular className="w-3.5 h-3.5" />
-                        <span>Versions{versions.length > 0 ? ` (${versions.length})` : ''}</span>
-                      </button>
-                    </>
-                  ) : (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => setRightTab('code')}
-                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-[12px] font-medium whitespace-nowrap ${
-                          rightTab === 'code'
-                            ? 'bg-white text-slate-900 font-semibold border border-slate-200'
-                            : 'text-slate-600 hover:text-slate-900'
-                        }`}
-                      >
-                        <Code16Regular />
-                        <span>Code: {codegen.cFilename}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setRightTab('pinout')}
-                        className={`px-2.5 py-1 rounded text-[12px] font-medium whitespace-nowrap ${
-                          rightTab === 'pinout'
-                            ? 'bg-white text-slate-900 font-semibold border border-slate-200'
-                            : 'text-slate-600 hover:text-slate-900'
-                        }`}
-                      >
-                        Board &amp; Pinout
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setRightTab('settings')}
-                        className={`px-2.5 py-1 rounded text-[12px] font-medium whitespace-nowrap ${
-                          rightTab === 'settings'
-                            ? 'bg-white text-slate-900 font-semibold border border-slate-200'
-                            : 'text-slate-600 hover:text-slate-900'
-                        }`}
-                      >
-                        Target &amp; Flash Settings
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setRightTab('properties')}
-                        className={`px-2.5 py-1 rounded text-[12px] font-medium whitespace-nowrap ${
-                          rightTab === 'properties'
-                            ? 'bg-white text-slate-900 font-semibold border border-slate-200'
-                            : 'text-slate-600 hover:text-slate-900'
-                        }`}
-                      >
-                        Node Properties
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setRightTab('versions')}
-                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-[12px] font-medium whitespace-nowrap ${
-                          rightTab === 'versions'
-                            ? 'bg-white text-slate-900 font-semibold border border-slate-200'
-                            : 'text-slate-600 hover:text-slate-900'
-                        }`}
-                      >
-                        <History16Regular className="w-3.5 h-3.5" />
-                        <span>Versions{versions.length > 0 ? ` (${versions.length})` : ''}</span>
-                      </button>
-                    </>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => setRightTab('code')}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-[12px] font-medium whitespace-nowrap ${
+                      rightTab === 'code'
+                        ? 'bg-white text-slate-900 font-semibold border border-slate-200'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Code16Regular />
+                    <span>{viewMode === 'graph' ? 'Code' : `Code: ${codegen.cFilename}`}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRightTab('pinout')}
+                    className={`px-2.5 py-1 rounded text-[12px] font-medium whitespace-nowrap ${
+                      rightTab === 'pinout'
+                        ? 'bg-white text-slate-900 font-semibold border border-slate-200'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Board &amp; Pinout
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRightTab('properties')}
+                    className={`px-2.5 py-1 rounded text-[12px] font-medium whitespace-nowrap ${
+                      rightTab === 'properties'
+                        ? 'bg-white text-slate-900 font-semibold border border-slate-200'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Node Properties
+                  </button>
                 </div>
 
                 {rightTab === 'pinout' && (
@@ -1318,41 +1280,6 @@ export default function StudioEditor() {
                     onOpenCodeFile={handleOpenCodeFile}
                   />
                 )}
-
-                {rightTab === 'settings' && (
-                  <TargetSettingsPanel
-                    project={project}
-                    builds={builds}
-                    onSaveProject={async (patch) => {
-                      const res = await api.updateProject(project.id, patch);
-                      setProject(res.project);
-                      setCodegen(res.codegen);
-                    }}
-                    onSelectBuildLogs={(logs) => {
-                      setBuildLogs(logs.split('\n'));
-                      setTerminalTab('build');
-                      setTerminalCollapsed(false);
-                    }}
-                  />
-                )}
-
-                {rightTab === 'versions' && (
-                  <VersionHistoryPanel
-                    projectId={project.id}
-                    versions={versions}
-                    loading={versionsLoading}
-                    loadError={versionsError}
-                    isBuildRunning={isBuildRunning}
-                    currentBlockCount={nodes.length}
-                    currentNetCount={edges.length}
-                    currentPinCount={pins.length}
-                    focusSaveSeq={focusSaveVersionSeq}
-                    onRetryLoad={() => void refreshVersions()}
-                    onSaveVersion={handleSaveVersion}
-                    onRestoreVersion={handleRestoreVersion}
-                    onDeleteVersion={handleDeleteVersion}
-                  />
-                )}
               </div>
 
               {/* Component Properties Dock (visible at bottom of right panel in Node Graph / Pinout mode) */}
@@ -1387,6 +1314,127 @@ export default function StudioEditor() {
           </div>
         )}
       </div>
+
+      {/* Target & Flash Settings Modal Popup */}
+      {settingsModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 backdrop-blur-[1px] p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Target & Flash Settings"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setSettingsModalOpen(false);
+          }}
+        >
+          <div className="w-[min(860px,92vw)] max-h-[84vh] bg-white border border-slate-200 rounded-lg shadow-2xl flex flex-col overflow-hidden">
+            <div className="px-5 py-3 bg-[#F8F9FB] border-b border-slate-200 flex items-center justify-between gap-3 shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-md bg-[#F6EEB8] border border-[#E3D46C] text-[#494107] flex items-center justify-center shrink-0">
+                  <Settings20Regular />
+                </div>
+                <div className="min-w-0">
+                  <h2 className="text-[14px] font-semibold text-slate-900 leading-tight">
+                    Target &amp; Flash Settings
+                  </h2>
+                  <p className="text-[11.5px] text-slate-500 leading-tight mt-0.5 truncate">
+                    EBAZ4205 (XC7Z010-CLG400) · Xilinx hw_server JTAG, UART Serial, and Local CLI
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSettingsModalOpen(false)}
+                aria-label="Close Target & Flash Settings"
+                title="Close (Esc)"
+                className="w-8 h-8 rounded-md flex items-center justify-center text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 transition-colors shrink-0"
+              >
+                <Dismiss16Regular />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto min-h-0">
+              <TargetSettingsPanel
+                inModal
+                project={project}
+                builds={builds}
+                onSaveProject={async (patch) => {
+                  const res = await api.updateProject(project.id, patch);
+                  setProject(res.project);
+                  setCodegen(res.codegen);
+                }}
+                onSelectBuildLogs={(logs) => {
+                  setBuildLogs(logs.split('\n'));
+                  setTerminalTab('build');
+                  setTerminalCollapsed(false);
+                  setSettingsModalOpen(false);
+                }}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Version History & Snapshots Modal Popup */}
+      {versionsModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 backdrop-blur-[1px] p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Version History & Snapshots"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setVersionsModalOpen(false);
+          }}
+        >
+          <div className="w-[min(780px,90vw)] max-h-[82vh] bg-white border border-slate-200 rounded-lg shadow-2xl flex flex-col overflow-hidden">
+            <div className="px-5 py-3 bg-[#F8F9FB] border-b border-slate-200 flex items-center justify-between gap-3 shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-md bg-[#F6EEB8] border border-[#E3D46C] text-[#494107] flex items-center justify-center shrink-0">
+                  <Branch16Regular className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h2 className="text-[14px] font-semibold text-slate-900 leading-tight">
+                    Version History &amp; Snapshots
+                  </h2>
+                  <p className="text-[11.5px] text-slate-500 leading-tight mt-0.5 truncate">
+                    Named checkpoints of your schematic and EBAZ4205 pinout (auto-saved before builds)
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="text-[11px] font-medium text-slate-600 bg-white border border-slate-200 rounded px-2 py-0.5 whitespace-nowrap">
+                  Current: {nodes.length}B · {edges.length}N · {pins.length}P
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setVersionsModalOpen(false)}
+                  aria-label="Close Version History"
+                  title="Close (Esc)"
+                  className="w-8 h-8 rounded-md flex items-center justify-center text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 transition-colors shrink-0"
+                >
+                  <Dismiss16Regular />
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 overflow-y-auto min-h-0">
+              <VersionHistoryPanel
+                inModal
+                projectId={project.id}
+                versions={versions}
+                loading={versionsLoading}
+                loadError={versionsError}
+                isBuildRunning={isBuildRunning}
+                currentBlockCount={nodes.length}
+                currentNetCount={edges.length}
+                currentPinCount={pins.length}
+                focusSaveSeq={focusSaveVersionSeq}
+                onRetryLoad={() => void refreshVersions()}
+                onSaveVersion={handleSaveVersion}
+                onRestoreVersion={handleRestoreVersion}
+                onDeleteVersion={handleDeleteVersion}
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </StudioShell>
   );
 }

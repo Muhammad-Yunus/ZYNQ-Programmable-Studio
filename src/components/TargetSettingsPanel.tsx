@@ -27,6 +27,7 @@ interface TargetSettingsPanelProps {
     >
   ) => Promise<void>;
   onSelectBuildLogs: (logs: string) => void;
+  inModal?: boolean;
 }
 
 export default function TargetSettingsPanel({
@@ -34,6 +35,7 @@ export default function TargetSettingsPanel({
   builds,
   onSaveProject,
   onSelectBuildLogs,
+  inModal = false,
 }: TargetSettingsPanelProps) {
   const [jtagServer, setJtagServer] = useState(project.jtagServer || 'tcp:127.0.0.1:3121');
   const [uartPort, setUartPort] = useState(project.uartPort);
@@ -138,17 +140,19 @@ export default function TargetSettingsPanel({
   };
 
   return (
-    <div className="p-3.5 space-y-4 bg-white text-[12px]">
-      <div className="border-b border-slate-100 pb-2">
-        <div className="text-[13px] font-semibold text-slate-900">
-          Target Board &amp; JTAG Debug Probe Configuration
+    <div className={`${inModal ? 'p-5 space-y-5' : 'p-3.5 space-y-4'} bg-white text-[12px]`}>
+      {!inModal && (
+        <div className="border-b border-slate-100 pb-2">
+          <div className="text-[13px] font-semibold text-slate-900">
+            Target Board &amp; JTAG Debug Probe Configuration
+          </div>
+          <div className="text-[11.5px] text-slate-500">
+            Configure Xilinx Debug Probe (hw_server JTAG), UART Serial hint, and CLI runner mode.
+          </div>
         </div>
-        <div className="text-[11.5px] text-slate-500">
-          Configure Xilinx Debug Probe (hw_server JTAG), UART Serial hint, and CLI runner mode.
-        </div>
-      </div>
+      )}
 
-      <div className="grid grid-cols-2 gap-3">
+      <div className={`grid ${inModal ? 'grid-cols-1 sm:grid-cols-2 gap-4' : 'grid-cols-2 gap-3'}`}>
         <Field label="Target Board">
           <Input value="EBAZ4205 (XC7Z010-CLG400)" readOnly />
         </Field>
@@ -342,7 +346,7 @@ export default function TargetSettingsPanel({
         <div className="text-[12px] font-semibold text-slate-900">
           Recent Build &amp; Flash Runs ({builds.length})
         </div>
-        <div className="divide-y divide-slate-100 max-h-[220px] overflow-y-auto border border-slate-200 rounded">
+        <div className={`divide-y divide-slate-100 ${inModal ? 'max-h-[260px]' : 'max-h-[220px]'} overflow-y-auto border border-slate-200 rounded`}>
           {builds.length === 0 ? (
             <div className="p-3 text-slate-500">No builds executed yet.</div>
           ) : (
