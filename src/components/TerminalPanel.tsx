@@ -116,9 +116,9 @@ function deriveBuildPipeline(
   let synthStatus: PipelineStageStatus = 'idle';
   let pnrStatus: PipelineStageStatus = 'idle';
   let bitStatus: PipelineStageStatus = 'idle';
-  let synthDetail = 'Not built';
-  let pnrDetail = 'Not built';
-  let bitDetail = 'Not built';
+  let synthDetail = '';
+  let pnrDetail = '';
+  let bitDetail = '';
 
   if (activeBuildStage === 'vivado' || latestVivado?.status === 'running') {
     if (hwCached) {
@@ -176,7 +176,7 @@ function deriveBuildPipeline(
   const sdkDur = formatShortDuration(latestVitis?.durationMs);
 
   let sdkStatus: PipelineStageStatus = 'idle';
-  let sdkDetail = 'Not built';
+  let sdkDetail = '';
   if (activeBuildStage === 'vitis' || latestVitis?.status === 'running') {
     sdkStatus = 'running';
     sdkDetail = bspCached ? 'BSP cached...' : 'Building...';
@@ -567,7 +567,7 @@ export default function TerminalPanel({
             )}
             <span
               className="inline-flex items-center gap-[3px] ml-0.5"
-              title={pipeline.stages.map((s) => `${s.label}: ${s.detail}`).join(' | ')}
+              title={pipeline.stages.map((s) => `${s.label}: ${s.detail || 'Not built'}`).join(' | ')}
             >
               {pipeline.stages.map((st) => (
                 <span
@@ -728,7 +728,7 @@ export default function TerminalPanel({
                 {pipeline.stages.map((st, idx) => (
                   <div key={st.key} className="flex items-center gap-1 shrink-0">
                     <div
-                      title={`${st.label} — ${st.detail}`}
+                      title={st.detail ? `${st.label} — ${st.detail}` : `${st.label} — Not built`}
                       className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded border text-[11px] leading-tight ${
                         st.status === 'success'
                           ? 'bg-emerald-50/80 border-emerald-200 text-emerald-900'
@@ -749,21 +749,23 @@ export default function TerminalPanel({
                         <Circle16Regular className="w-3.5 h-3.5 text-slate-300 shrink-0" />
                       )}
                       <span className="font-semibold whitespace-nowrap">{st.label}</span>
-                      <span
-                        className={`font-mono text-[10px] whitespace-nowrap ${
-                          st.status === 'success'
-                            ? st.cached
-                              ? 'text-blue-700'
-                              : 'text-emerald-700'
-                            : st.status === 'running'
-                            ? 'text-[#645905]'
-                            : st.status === 'failed'
-                            ? 'text-red-600'
-                            : 'text-slate-400'
-                        }`}
-                      >
-                        {st.detail}
-                      </span>
+                      {st.detail && (
+                        <span
+                          className={`font-mono text-[10px] whitespace-nowrap ${
+                            st.status === 'success'
+                              ? st.cached
+                                ? 'text-blue-700'
+                                : 'text-emerald-700'
+                              : st.status === 'running'
+                              ? 'text-[#645905]'
+                              : st.status === 'failed'
+                              ? 'text-red-600'
+                              : 'text-slate-400'
+                          }`}
+                        >
+                          {st.detail}
+                        </span>
+                      )}
                     </div>
                     {idx < pipeline.stages.length - 1 && (
                       <ChevronRight12Regular className="w-3 h-3 text-slate-300 shrink-0" />
