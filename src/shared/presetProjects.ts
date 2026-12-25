@@ -145,7 +145,7 @@ export const PRESET_PROJECTS: PresetProjectSpec[] = [
       edge('e3', 'adc_capture_ip', 'm_axis', 'fir_filter_accel', 'din', 'axi_stream'),
       edge('e4', 'adc_capture_ip', 'm_axis', 'axi_stream_fifo', 's_axis', 'axi_stream'),
       edge('e5', 'axi_stream_fifo', 'm_axis', 'axi_dma_0', 's_axis_s2mm', 'axi_stream'),
-      edge('e6', 'fir_filter_accel', 'dout', 'axi_dma_0', 's_axis_s2mm', 'axi_mm'),
+      edge('e6', 'fir_filter_accel', 'dout', 'axi_dma_0', 's_axis_s2mm', 'axi_stream'),
       edge('e7', 'axi_dma_0', 'm_axi_s2mm', 'freertos_dma_buf', 's_axi_hp0', 'axi_mm'),
       edge('e8', 'freertos_dma_buf', 'dma_out', 'ps_fft_neon', 'in_data', 'axi_mm'),
       edge('e9', 'axi_dma_0', 's2mm_introut', 'ps_fft_neon', 'irq_in', 'irq', 'IRQ_F2P[0]'),

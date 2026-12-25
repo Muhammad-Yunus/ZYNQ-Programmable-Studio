@@ -239,6 +239,104 @@ export function autoArrangeSchematicNodes(
     }
   }
 
+  // Third pass: align directly connected ports horizontally (zero Z-jogs on straight bus runs)
+  const nodeById = new Map(nodes.map((n) => [n.id, n]));
+  const getPortRelY = (node: SchematicNode, handleId: string): number | null => {
+    const pin = (node.pins || []).find((p) => p.id === handleId);
+    if (!pin) return null;
+    return getSchematicPortPosition({ ...node, y: 0 }, pin).y;
+  };
+  const edgeWeight = (sig: SchematicEdge['signalType']): number => {
+    if (sig === 'axi_mm' || sig === 'axi_stream') return 3;
+    if (sig === 'control' || sig === 'analog_lvds' || sig === 'gpio') return 2;
+    return 1; // clock / irq detour cleanly when needed
+  };
+
+  const canShiftInCol = (col: SchematicNode[], idx: number, nextY: number): boolean => {
+    const h = getSchematicNodeHeight(col[idx]);
+    if (idx > 0) {
+      const prev = col[idx - 1];
+      const prevPos = positioned.get(prev.id)!;
+      if (nextY < prevPos.y + getSchematicNodeHeight(prev) + ROW_GAP) return false;
+    }
+    if (idx < col.length - 1) {
+      const next = col[idx + 1];
+      const nextPos = positioned.get(next.id)!;
+      if (nextY + h + ROW_GAP > nextPos.y) return false;
+    }
+    return true;
+  };
+
+  const relaxColumn = (c: number, dir: 'left' | 'right' | 'both') => {
+    const col = orderedCols[c];
+    for (let idx = 0; idx < col.length; idx++) {
+      const n = col[idx];
+      const curPos = positioned.get(n.id)!;
+      const deltas: Array<{ dy: number; w: number }> = [];
+
+      for (const e of edges) {
+        if (e.source === e.target) continue;
+        const src = nodeById.get(e.source);
+        const tgt = nodeById.get(e.target);
+        if (!src || !tgt) continue;
+        const sLayer = layer.get(src.id) ?? 0;
+        const tLayer = layer.get(tgt.id) ?? 0;
+        if (Math.abs(tLayer - sLayer) !== 1) continue;
+
+        if (e.target === n.id && (dir === 'left' || dir === 'both')) {
+          const sRel = getPortRelY(src, e.sourceHandle);
+          const tRel = getPortRelY(tgt, e.targetHandle);
+          if (sRel !== null && tRel !== null) {
+            const desiredY = positioned.get(src.id)!.y + sRel - tRel;
+            deltas.push({ dy: desiredY - curPos.y, w: edgeWeight(e.signalType) });
+          }
+        } else if (e.source === n.id && (dir === 'right' || dir === 'both')) {
+          const sRel = getPortRelY(src, e.sourceHandle);
+          const tRel = getPortRelY(tgt, e.targetHandle);
+          if (sRel !== null && tRel !== null) {
+            const desiredY = positioned.get(tgt.id)!.y + tRel - sRel;
+            deltas.push({ dy: desiredY - curPos.y, w: edgeWeight(e.signalType) });
+          }
+        }
+      }
+
+      if (deltas.length === 0) continue;
+      // Pick the highest-priority small shift (<= 48px) that straightens the dominant connection
+      const bestWeight = Math.max(...deltas.map((d) => d.w));
+      const topDeltas = deltas.filter((d) => d.w === bestWeight);
+      // Prefer an exact zero-jog match if all top-priority links agree, else closest small shift
+      const zeroOrSmall = topDeltas
+        .map((d) => snapToGrid(d.dy))
+        .filter((dy) => Math.abs(dy) <= 48);
+      if (zeroOrSmall.length === 0) continue;
+
+      const avg = zeroOrSmall.reduce((s, v) => s + v, 0) / zeroOrSmall.length;
+      const targetDy = snapToGrid(avg);
+      if (targetDy === 0) continue;
+      const candidateY = curPos.y + targetDy;
+      if (canShiftInCol(col, idx, candidateY)) {
+        positioned.set(n.id, { x: curPos.x, y: candidateY });
+      }
+    }
+  };
+
+  for (let pass = 0; pass < 3; pass++) {
+    for (let c = 1; c <= maxCol; c++) relaxColumn(c, 'left');
+    for (let c = maxCol - 1; c >= 0; c--) relaxColumn(c, 'right');
+  }
+
+  // Keep top margin aligned cleanly at ORIGIN_Y (48px) on the 16px grid
+  let minY = Infinity;
+  for (const pos of positioned.values()) {
+    if (pos.y < minY) minY = pos.y;
+  }
+  const shiftY = Number.isFinite(minY) && minY < ORIGIN_Y ? snapToGrid(ORIGIN_Y - minY) : 0;
+  if (shiftY !== 0) {
+    for (const [id, pos] of positioned.entries()) {
+      positioned.set(id, { x: pos.x, y: pos.y + shiftY });
+    }
+  }
+
   return nodes.map((n) => {
     const pos = positioned.get(n.id);
     return pos ? { ...n, x: pos.x, y: pos.y } : n;

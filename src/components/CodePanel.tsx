@@ -409,36 +409,29 @@ export default function CodePanel({
       )}
 
       <div className="flex-1 flex flex-col min-w-0 h-full">
-        {/* Sub-tabs bar */}
-        <div className="px-2.5 py-1.5 border-b border-slate-200 bg-[#F8F9FB] flex items-center justify-between gap-2 shrink-0">
-          <div className="flex items-center gap-1 overflow-x-auto">
+        {/* VS Code-style active file tab header */}
+        <div className="h-9 px-2 border-b border-slate-200 bg-[#F1F5F9] flex items-end justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-1 min-w-0 h-full pt-1">
             {!treeOpen && (
               <button
                 type="button"
                 title="Show Workspace Explorer"
                 onClick={() => setTreeOpen(true)}
-                className="p-1 rounded text-slate-500 hover:text-slate-900 hover:bg-slate-200/60 mr-1"
+                className="p-1 mb-0.5 rounded text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 shrink-0"
               >
                 <PanelLeft16Regular className="w-3.5 h-3.5" />
               </button>
             )}
-            {files.map((f) => (
-              <button
-                key={f.id}
-                type="button"
-                onClick={() => setActiveTab(f.id)}
-                className={`px-2 py-0.5 rounded text-[11px] font-mono whitespace-nowrap transition-colors ${
-                  current.id === f.id
-                    ? 'bg-white text-slate-900 font-semibold border border-slate-200 shadow-2xs'
-                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/50'
-                }`}
-              >
-                {f.filename}
-              </button>
-            ))}
+            <div
+              title={current.title}
+              className="inline-flex items-center gap-1.5 h-full px-3 bg-white border border-slate-200 border-t-2 border-t-[#CFB904] border-b-white -mb-[1px] rounded-t text-[11.5px] font-mono font-semibold text-slate-900 min-w-0"
+            >
+              <Document16Regular className="w-3.5 h-3.5 text-[#827404] shrink-0" />
+              <span className="truncate">{current.filename}</span>
+            </div>
           </div>
 
-          <div className="flex items-center gap-1 shrink-0">
+          <div className="flex items-center gap-1 shrink-0 pb-1">
             <Button
               size="small"
               appearance="subtle"
@@ -456,9 +449,22 @@ export default function CodePanel({
           </div>
         </div>
 
-        {/* Title bar */}
-        <div className="px-3 py-1.5 border-b border-slate-100 text-[11.5px] font-medium text-slate-700 bg-white shrink-0 truncate">
-          {current.title}
+        {/* Compact VS Code-style breadcrumb path */}
+        <div
+          title={current.title}
+          className="px-3 py-1 border-b border-slate-100 bg-white flex items-center gap-1 text-[11px] font-mono text-slate-500 shrink-0 overflow-hidden whitespace-nowrap"
+        >
+          <span className="truncate">{projectName}</span>
+          {current.folder !== 'root' && (
+            <>
+              <ChevronRight16Regular className="w-3 h-3 text-slate-400 shrink-0" />
+              <span className="truncate">
+                {current.folder === 'drivers' ? 'src/drivers' : current.folder}
+              </span>
+            </>
+          )}
+          <ChevronRight16Regular className="w-3 h-3 text-slate-400 shrink-0" />
+          <span className="text-slate-800 font-medium truncate">{current.filename}</span>
         </div>
 
         {/* Line-numbered code view */}

@@ -135,6 +135,8 @@ export interface WireJunction {
   netKey: string;
   isBus: boolean;
   edgeIds: string[];
+  kind?: 'tee' | 'switch' | 'merge';
+  tooltip?: string;
 }
 
 function isBusSignal(signalType: SignalType): boolean {
@@ -217,10 +219,9 @@ function horizHitsObstacle(
 ): ObstacleRect[] {
   const minX = Math.min(xa, xb);
   const maxX = Math.max(xa, xb);
-  if (maxX - minX < 1) return [];
   const hits: ObstacleRect[] = [];
   for (const r of obs) {
-    if (y > r.top - pad && y < r.bottom + pad && maxX > r.left - pad && minX < r.right + pad) {
+    if (y > r.top - pad && y < r.bottom + pad && maxX >= r.left - pad && minX <= r.right + pad) {
       hits.push(r);
     }
   }
@@ -236,10 +237,9 @@ function vertHitsObstacle(
 ): ObstacleRect[] {
   const minY = Math.min(ya, yb);
   const maxY = Math.max(ya, yb);
-  if (maxY - minY < 1) return [];
   const hits: ObstacleRect[] = [];
   for (const r of obs) {
-    if (x > r.left - pad && x < r.right + pad && maxY > r.top - pad && minY < r.bottom + pad) {
+    if (x > r.left - pad && x < r.right + pad && maxY >= r.top - pad && minY <= r.bottom + pad) {
       hits.push(r);
     }
   }
@@ -299,7 +299,7 @@ function pickFreeVerticalX(
   placed: PlacedSeg[]
 ): number {
   const step = GRID;
-  const maxTries = 20;
+  const maxTries = 24;
   const clampedPref = snapToGrid(preferredX);
   const lo = Math.ceil(Math.min(minBound, maxBound) / GRID) * GRID;
   const hi = Math.floor(Math.max(minBound, maxBound) / GRID) * GRID;
@@ -314,13 +314,23 @@ function pickFreeVerticalX(
       }
     }
   }
-  // Relax bounds slightly if channel is tight, still avoiding obstacles on the grid
-  for (let i = 0; i <= 16; i++) {
+  // Relax track spacing first, still strictly clearing obstacles inside bounds
+  for (let i = 0; i <= maxTries; i++) {
     const offsets = i === 0 ? [0] : [i * step, -i * step];
     for (const off of offsets) {
       const cand = clampedPref + off;
-      if (vertHitsObstacle(cand, ya, yb, obs, 4).length > 0) continue;
-      if (!verticalTrackConflicts(cand, ya, yb, netKey, placed, GRID)) {
+      if (cand < lo || cand > hi) continue;
+      if (vertHitsObstacle(cand, ya, yb, obs, 4).length === 0) {
+        return cand;
+      }
+    }
+  }
+  // Relax bounds if channel is tight, still avoiding obstacles on the grid
+  for (let i = 0; i <= 32; i++) {
+    const offsets = i === 0 ? [0] : [i * step, -i * step];
+    for (const off of offsets) {
+      const cand = clampedPref + off;
+      if (vertHitsObstacle(cand, ya, yb, obs, 6).length === 0) {
         return cand;
       }
     }
@@ -339,12 +349,24 @@ function pickFreeHorizY(
 ): number {
   const step = GRID;
   const base = snapToGrid(preferredY);
-  for (let i = 0; i <= 24; i++) {
+  for (let i = 0; i <= 32; i++) {
     const cand = base + preferDir * i * step;
     if (horizHitsObstacle(xa, xb, cand, obs, 8).length > 0) continue;
     if (!horizTrackConflicts(cand, xa, xb, netKey, placed, GRID)) {
       return cand;
     }
+  }
+  for (let i = 1; i <= 32; i++) {
+    const cand = base - preferDir * i * step;
+    if (horizHitsObstacle(xa, xb, cand, obs, 8).length > 0) continue;
+    if (!horizTrackConflicts(cand, xa, xb, netKey, placed, GRID)) {
+      return cand;
+    }
+  }
+  // Last resort: obstacle-free corridor even if sharing track spacing
+  for (let i = 0; i <= 40; i++) {
+    const cand = base + preferDir * i * step;
+    if (horizHitsObstacle(xa, xb, cand, obs, 6).length === 0) return cand;
   }
   return base;
 }
@@ -390,6 +412,8 @@ function routeAllEdgesOrthogonal(
     sp: Pt;
     tp: Pt;
     netKey: string;
+    tgtKey: string;
+    signalType: SignalType;
     isBus: boolean;
     color: string;
   }
@@ -404,6 +428,9 @@ function routeAllEdgesOrthogonal(
     if (!srcPin || !tgtPin) continue;
     const spObj = getPortPosition(src, srcPin);
     const tpObj = getPortPosition(tgt, tgtPin);
+    // Prefer the shared pin protocol when source and target pins agree (prevents stale edge colors)
+    const effectiveSig: SignalType =
+      srcPin.signalType === tgtPin.signalType ? srcPin.signalType : edge.signalType;
     resolved.push({
       edge,
       src,
@@ -415,9 +442,42 @@ function routeAllEdgesOrthogonal(
       sp: [snapToGrid(spObj.x), snapToGrid(spObj.y)],
       tp: [snapToGrid(tpObj.x), snapToGrid(tpObj.y)],
       netKey: `${src.id}:${srcPin.id}`,
-      isBus: isBusSignal(edge.signalType),
-      color: SIGNAL_COLORS[edge.signalType] || '#2563EB',
+      tgtKey: `${tgt.id}:${tgtPin.id}`,
+      signalType: effectiveSig,
+      isBus: isBusSignal(effectiveSig),
+      color: SIGNAL_COLORS[effectiveSig] || '#2563EB',
     });
+  }
+
+  // Detect fan-in target ports (2+ wires converging on the same input port)
+  const fanInMap = new Map<string, ResolvedEdge[]>();
+  for (const item of resolved) {
+    const list = fanInMap.get(item.tgtKey);
+    if (list) list.push(item);
+    else fanInMap.set(item.tgtKey, [item]);
+  }
+  const fanInMergeXMap = new Map<string, number>();
+  for (const [tgtKey, list] of fanInMap.entries()) {
+    if (list.length < 2) continue;
+    const firstItem = list[0];
+    const tgtDomain = getNodeDomain(firstItem.tgt);
+    const allPlStream =
+      tgtDomain === 'pl' &&
+      list.every((r) => getNodeDomain(r.src) === 'pl') &&
+      firstItem.tgtPin.signalType === 'axi_stream';
+    // Unify wire color across PL AXI-Stream fan-in legs that feed the auto-inserted axis_switch
+    if (allPlStream) {
+      const swColor = SIGNAL_COLORS.axi_stream;
+      for (const r of list) {
+        r.signalType = 'axi_stream';
+        r.isBus = true;
+        r.color = swColor;
+      }
+    }
+    const tgtDir = firstItem.tgtSide === 'left' ? -1 : 1;
+    const minSpan = Math.min(...list.map((r) => Math.abs(firstItem.tp[0] - r.sp[0])));
+    const offset = minSpan >= GRID * 5 ? GRID * 3 : GRID * 2;
+    fanInMergeXMap.set(tgtKey, snapToGrid(firstItem.tp[0] + tgtDir * offset));
   }
 
   // Group edges by source port so multi-drop nets share one vertical trunk like Vivado
@@ -472,24 +532,36 @@ function routeAllEdgesOrthogonal(
       // Filter obstacles that aren't the source node itself
       const trunkObs = allObstacles.filter((r) => r.id !== first.src.id);
 
+      // Align single-drop forward legs entering a fan-in port onto the shared mergeX column
+      const fanInMergeX =
+        forward.length === 1 ? fanInMergeXMap.get(forward[0].tgtKey) : undefined;
+      const canUseFanInX =
+        fanInMergeX !== undefined &&
+        fanInMergeX >= srcExitX &&
+        vertHitsObstacle(fanInMergeX, spanMinY, spanMaxY, trunkObs, 6).length === 0;
+
       // Keep multi-drop trunks near the source stub so they clear long left-side target labels
       const preferredX =
-        forward.length > 1
+        canUseFanInX
+          ? fanInMergeX
+          : forward.length > 1
           ? snapToGrid(Math.min(srcExitX, minTargetEntryX))
           : snapToGrid((srcExitX + minTargetEntryX) / 2);
 
       const minBound = Math.min(srcExitX, minTargetEntryX);
       const maxBound = Math.max(srcExitX, minTargetEntryX);
-      sharedTrunkX = pickFreeVerticalX(
-        preferredX,
-        minBound,
-        maxBound,
-        spanMinY,
-        spanMaxY,
-        netKey,
-        trunkObs,
-        placed
-      );
+      sharedTrunkX = canUseFanInX
+        ? fanInMergeX
+        : pickFreeVerticalX(
+            preferredX,
+            minBound,
+            maxBound,
+            spanMinY,
+            spanMaxY,
+            netKey,
+            trunkObs,
+            placed
+          );
 
       // Register source stub attachment on trunk
       if (spanMaxY - spanMinY > 2) {
@@ -506,14 +578,17 @@ function routeAllEdgesOrthogonal(
         );
 
         let pts: Pt[];
+        const exitHits = horizHitsObstacle(sp[0], sharedTrunkX, sp[1], otherObs, 6);
         const directHits = horizHitsObstacle(sharedTrunkX, tp[0], tp[1], otherObs, 6);
         const verticalHits = vertHitsObstacle(sharedTrunkX, sp[1], tp[1], otherObs, 6);
 
-        if (directHits.length === 0 && verticalHits.length === 0) {
+        if (exitHits.length === 0 && directHits.length === 0 && verticalHits.length === 0) {
           pts = [sp, [sharedTrunkX, sp[1]], [sharedTrunkX, tp[1]], tp];
         } else {
           // Route around blocking nodes via a clear horizontal corridor above or below
-          const allHits = [...directHits, ...verticalHits];
+          const allHits = [...exitHits, ...directHits, ...verticalHits];
+          const blockLeft = Math.min(...allHits.map((h) => h.left));
+          const blockRight = Math.max(...allHits.map((h) => h.right));
           const blockTop = Math.min(...allHits.map((h) => h.top));
           const blockBottom = Math.max(...allHits.map((h) => h.bottom));
           const avgY = (sp[1] + tp[1]) / 2;
@@ -521,9 +596,30 @@ function routeAllEdgesOrthogonal(
           const prefCorridorY = goAbove
             ? snapToGrid(blockTop - GRID * 2)
             : snapToGrid(blockBottom + GRID * 2);
+
+          // Ensure detour leaves source on the clear LEFT side of any blocking node
+          const detourExitX =
+            exitHits.length > 0 || vertHitsObstacle(sharedTrunkX, sp[1], prefCorridorY, otherObs, 6).length > 0
+              ? pickFreeVerticalX(
+                  Math.min(sp[0] + STUB, snapToGrid(blockLeft - GRID * 2)),
+                  sp[0] + GRID,
+                  Math.max(sp[0] + GRID, snapToGrid(blockLeft - GRID)),
+                  Math.min(sp[1], prefCorridorY),
+                  Math.max(sp[1], prefCorridorY),
+                  netKey,
+                  allObstacles.filter((r) => r.id !== item.src.id),
+                  placed
+                )
+              : sharedTrunkX;
+
+          // Ensure detour enters target on the clear RIGHT side of any blocking node
+          const entryMinBound =
+            directHits.length > 0
+              ? Math.min(tp[0] - GRID, Math.max(detourExitX + GRID, snapToGrid(blockRight + GRID)))
+              : detourExitX + GRID;
           const entryX = pickFreeVerticalX(
-            tp[0] - STUB,
-            sharedTrunkX + GRID,
+            Math.max(entryMinBound, tp[0] - STUB),
+            entryMinBound,
             tp[0] - GRID,
             Math.min(prefCorridorY, tp[1]),
             Math.max(prefCorridorY, tp[1]),
@@ -531,9 +627,10 @@ function routeAllEdgesOrthogonal(
             allObstacles.filter((r) => r.id !== item.tgt.id),
             placed
           );
+
           const corridorY = pickFreeHorizY(
             prefCorridorY,
-            sharedTrunkX,
+            detourExitX,
             entryX,
             netKey,
             allObstacles,
@@ -542,8 +639,8 @@ function routeAllEdgesOrthogonal(
           );
           pts = [
             sp,
-            [sharedTrunkX, sp[1]],
-            [sharedTrunkX, corridorY],
+            [detourExitX, sp[1]],
+            [detourExitX, corridorY],
             [entryX, corridorY],
             [entryX, tp[1]],
             tp,
@@ -703,6 +800,32 @@ function routeAllEdgesOrthogonal(
         netKey,
       });
     }
+  }
+
+  // Emit fan-in junction markers (SW badge for PL AXI-Stream axis_switch, dot for software merge)
+  for (const [tgtKey, list] of fanInMap.entries()) {
+    if (list.length < 2) continue;
+    const mergeX = fanInMergeXMap.get(tgtKey);
+    if (mergeX === undefined) continue;
+    const firstItem = list[0];
+    const tgtDomain = getNodeDomain(firstItem.tgt);
+    const allPlStream =
+      tgtDomain === 'pl' &&
+      list.every((r) => getNodeDomain(r.src) === 'pl') &&
+      firstItem.tgtPin.signalType === 'axi_stream';
+    junctions.push({
+      key: `fanin:${tgtKey}@${mergeX},${firstItem.tp[1]}`,
+      x: mergeX,
+      y: firstItem.tp[1],
+      color: allPlStream ? SIGNAL_COLORS.axi_stream : firstItem.color,
+      netKey: tgtKey,
+      isBus: allPlStream || firstItem.isBus,
+      edgeIds: list.map((r) => r.edge.id),
+      kind: allPlStream ? 'switch' : 'merge',
+      tooltip: allPlStream
+        ? `Auto axis_switch (${list.length}:1) inserted during Vivado build for ${firstItem.tgt.label}.${firstItem.tgtPin.label} — arbitrates ${list.map((r) => r.src.label).join(' + ')} without multi-driver conflict`
+        : `${list.length} sources merged into ${firstItem.tgt.label}.${firstItem.tgtPin.label}: ${list.map((r) => r.src.label).join(', ')}`,
+    });
   }
 
   return { edges: renderedEdges, junctions };
@@ -1479,7 +1602,7 @@ export default function SchematicCanvas({
                   strokeLinecap="square"
                 />
                 {edge.label === 'IRQ_F2P[0]' && (
-                  <g transform={`translate(${Math.round(labelX) - 24}, ${Math.round(labelY) + 6})`}>
+                  <g transform={`translate(${Math.round(labelX) - 36}, ${Math.round(labelY) + 6})`}>
                     <rect
                       x={0}
                       y={0}
@@ -1507,9 +1630,41 @@ export default function SchematicCanvas({
             );
           })}
 
-          {/* Multi-drop interconnect junction dots */}
+          {/* Multi-drop fan-out dots & fan-in axis_switch (SW) / merge markers */}
           {junctions.map((j) => {
             const isSel = selectedEdgeId ? j.edgeIds.includes(selectedEdgeId) : false;
+            if (j.kind === 'switch') {
+              return (
+                <g
+                  key={j.key}
+                  transform={`translate(${j.x - 11}, ${j.y - 7})`}
+                  className="pointer-events-auto cursor-help"
+                >
+                  <title>{j.tooltip}</title>
+                  <rect
+                    x={0}
+                    y={0}
+                    width={22}
+                    height={14}
+                    rx={3}
+                    fill={isSel ? '#0F172A' : '#ECFDF5'}
+                    stroke={isSel ? '#0F172A' : '#059669'}
+                    strokeWidth={1.25}
+                  />
+                  <text
+                    x={11}
+                    y={10}
+                    textAnchor="middle"
+                    fontSize="8.5"
+                    fontWeight="700"
+                    fill={isSel ? '#FFFFFF' : '#065F46'}
+                    fontFamily="var(--font-mono)"
+                  >
+                    SW
+                  </text>
+                </g>
+              );
+            }
             return (
               <circle
                 key={j.key}
@@ -1519,7 +1674,10 @@ export default function SchematicCanvas({
                 fill={isSel ? '#0F172A' : j.color}
                 stroke="#F8F9FB"
                 strokeWidth={0.8}
-              />
+                className={j.tooltip ? 'pointer-events-auto cursor-help' : undefined}
+              >
+                {j.tooltip && <title>{j.tooltip}</title>}
+              </circle>
             );
           })}
 
@@ -1575,16 +1733,16 @@ export default function SchematicCanvas({
                 borderColor: isSelected ? '#0F172A' : tone.border,
                 borderWidth: borderW,
               }}
-              className="bg-white rounded-md shadow-[0_2px_6px_rgba(15,23,42,0.06)] transition-shadow hover:shadow-[0_4px_10px_rgba(15,23,42,0.1)]"
+              className="bg-white rounded-md shadow-[0_2px_6px_rgba(15,23,42,0.06)] transition-shadow hover:shadow-[0_4px_10px_rgba(15,23,42,0.1)] flex flex-col"
             >
               {/* Pastel Header with Domain Marker (PL vs PS) */}
               <div
                 style={{
                   backgroundColor: tone.headerBg,
                   borderBottomColor: tone.border,
-                  height: NODE_HEADER_H,
+                  height: NODE_HEADER_H - borderW,
                 }}
-                className="px-2 flex items-center justify-between gap-1 rounded-t-[4px] border-b"
+                className="shrink-0 px-2 flex items-center justify-between gap-1 rounded-t-[4px] border-b"
               >
                 <span className="text-[11.5px] font-semibold text-slate-900 truncate">
                   {node.label}
@@ -1606,10 +1764,7 @@ export default function SchematicCanvas({
               </div>
 
               {/* Body */}
-              <div
-                style={{ height: h - NODE_HEADER_H - NODE_FOOTER_H }}
-                className="px-2 py-1 flex flex-col items-center justify-between text-center"
-              >
+              <div className="flex-1 min-h-0 px-2 py-1 flex flex-col items-center justify-between text-center overflow-hidden">
                 <div className="text-[11px] font-medium text-slate-700 truncate max-w-full">
                   {node.instanceName}
                 </div>
@@ -1626,7 +1781,7 @@ export default function SchematicCanvas({
               {/* Unified Packaging Footer inside each block (PL = Verilog + Vitis C; PS = FreeRTOS C) */}
               <div
                 style={{ height: NODE_FOOTER_H }}
-                className="px-1.5 border-t border-slate-100 bg-slate-50/90 rounded-b-[4px] flex items-center justify-between gap-1"
+                className="shrink-0 px-1.5 border-t border-slate-200/80 bg-slate-50/90 rounded-b-[4px] flex items-center justify-between gap-1"
               >
                 {domain === 'pl' ? (
                   <>
