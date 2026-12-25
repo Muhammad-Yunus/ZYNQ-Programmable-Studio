@@ -723,8 +723,8 @@ export default function TerminalPanel({
         {activeTab === 'build' && (
           <div className="flex flex-col min-h-full">
             {/* Compact Sticky Build Pipeline Bar (Synthesis -> P&R -> Bitstream -> SDK) */}
-            <div className="sticky top-0 z-10 px-3 py-1.5 bg-[#F8F9FB] border-b border-slate-200 flex items-center justify-between gap-2 overflow-x-auto">
-              <div className="flex items-center gap-1 min-w-0">
+            <div className="sticky top-0 z-10 px-3 py-1.5 bg-[#F8F9FB] border-b border-slate-200 flex items-center gap-1 overflow-x-auto">
+              <div className="flex items-center gap-1 shrink-0">
                 {pipeline.stages.map((st, idx) => (
                   <div key={st.key} className="flex items-center gap-1 shrink-0">
                     <div
@@ -773,24 +773,6 @@ export default function TerminalPanel({
                   </div>
                 ))}
               </div>
-
-              {(pipeline.cacheModeLabel || pipeline.hwBuildId || pipeline.sdkBuildId) && (
-                <div className="flex items-center gap-2 shrink-0 text-[10.5px] font-mono text-slate-500">
-                  {pipeline.cacheModeLabel && (
-                    <span className="text-blue-700 font-medium">{pipeline.cacheModeLabel}</span>
-                  )}
-                  {(pipeline.hwBuildId || pipeline.sdkBuildId) && (
-                    <span className="text-slate-500">
-                      {[
-                        pipeline.hwBuildId ? `HW #${pipeline.hwBuildId}` : null,
-                        pipeline.sdkBuildId ? `SDK #${pipeline.sdkBuildId}` : null,
-                      ]
-                        .filter(Boolean)
-                        .join(' · ')}
-                    </span>
-                  )}
-                </div>
-              )}
             </div>
 
             <div className="p-3 font-mono text-[11.5px] leading-[1.55] text-slate-800 space-y-0.5">
