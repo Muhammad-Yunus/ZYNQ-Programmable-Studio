@@ -3,7 +3,8 @@ import { Input } from '@fluentui/react-components';
 import {
   ChevronDown16Regular,
   ChevronRight16Regular,
-  Pin20Regular,
+  PanelLeftContract16Regular,
+  PanelLeftExpand16Regular,
   Search16Regular,
 } from '@fluentui/react-icons';
 import {
@@ -162,16 +163,24 @@ export default function BlockLibraryDrawer({
 
   if (collapsed) {
     return (
-      <div className="w-8 bg-white border-r border-slate-200 flex flex-col items-center py-2">
-        <button
-          type="button"
-          title="Expand Block Library"
-          onClick={onToggleCollapse}
-          className="w-6 h-6 rounded flex items-center justify-center text-slate-500 hover:text-slate-900 hover:bg-slate-100"
-        >
-          <Pin20Regular className="w-4 h-4" />
-        </button>
-      </div>
+      <button
+        type="button"
+        title="Expand IP Catalog"
+        aria-label="Expand IP Catalog"
+        onClick={onToggleCollapse}
+        className="group w-8 h-full bg-white border-r border-slate-200 flex flex-col items-center py-2.5 gap-2.5 hover:bg-[#FAF5D4]/60 transition-colors cursor-pointer shrink-0"
+      >
+        <span className="w-6 h-6 rounded flex items-center justify-center text-slate-500 group-hover:text-[#353004] group-hover:bg-[#F6EEB8] transition-colors shrink-0">
+          <PanelLeftExpand16Regular />
+        </span>
+        <span className="w-4 h-px bg-slate-200 group-hover:bg-[#CFB904]/60 transition-colors shrink-0" />
+        <span className="[writing-mode:vertical-rl] rotate-180 flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-slate-600 group-hover:text-[#353004] select-none whitespace-nowrap">
+          <span>IP Catalog</span>
+          <span className="text-[10px] font-mono font-medium text-slate-400 group-hover:text-[#494107] tabular-nums">
+            ({BLOCK_LIBRARY.length})
+          </span>
+        </span>
+      </button>
     );
   }
 
@@ -186,11 +195,12 @@ export default function BlockLibraryDrawer({
         </div>
         <button
           type="button"
-          title="Collapse Block Library"
+          title="Collapse IP Catalog"
+          aria-label="Collapse IP Catalog"
           onClick={onToggleCollapse}
-          className="w-6 h-6 rounded flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+          className="w-6 h-6 rounded flex items-center justify-center text-slate-500 hover:text-[#353004] hover:bg-[#FAF5D4] transition-colors"
         >
-          <Pin20Regular className="w-4 h-4" />
+          <PanelLeftContract16Regular />
         </button>
       </div>
 

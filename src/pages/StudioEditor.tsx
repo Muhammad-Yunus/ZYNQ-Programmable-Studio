@@ -109,6 +109,7 @@ export default function StudioEditor() {
   const syncQueueRef = useRef<Promise<void>>(Promise.resolve());
   const applySeqRef = useRef(0);
   const inFlightSavesRef = useRef(0);
+  const actionLockRef = useRef(false);
 
   useEffect(() => {
     latestStateRef.current = { nodes, edges, pins };
@@ -167,26 +168,37 @@ export default function StudioEditor() {
   const streamBuildLogs = useCallback(
     (
       buildId: number,
-      stage: 'vivado' | 'vitis' | 'jtag_pl' | 'jtag_all'
+      stage: 'vivado' | 'vitis' | 'jtag_pl' | 'jtag_all',
+      keepExistingUntilStream = false
     ) => {
       eventSourceRef.current?.close();
+      actionLockRef.current = true;
       setIsBuildRunning(true);
       setActiveBuildStage(stage);
-      setBuildLogs([]);
+      if (!keepExistingUntilStream) {
+        setBuildLogs([]);
+      }
       setTerminalTab('build');
       setTerminalCollapsed(false);
 
       const es = new EventSource(`/api/builds/${buildId}/stream`);
       eventSourceRef.current = es;
+      let clearedOptimistic = !keepExistingUntilStream;
 
       es.onmessage = (evt) => {
         try {
           const payload = JSON.parse(evt.data);
           if (payload.line) {
-            setBuildLogs((prev) => [...prev, payload.line]);
+            if (!clearedOptimistic) {
+              clearedOptimistic = true;
+              setBuildLogs([payload.line]);
+            } else {
+              setBuildLogs((prev) => [...prev, payload.line]);
+            }
           }
           if (payload.done) {
             es.close();
+            actionLockRef.current = false;
             setIsBuildRunning(false);
             setActiveBuildStage(null);
             void api.getProject(projectId).then((d) => {
@@ -202,6 +214,7 @@ export default function StudioEditor() {
 
       es.onerror = () => {
         es.close();
+        actionLockRef.current = false;
         setIsBuildRunning(false);
         setActiveBuildStage(null);
       };
@@ -348,6 +361,10 @@ export default function StudioEditor() {
             ? 'vitis'
             : 'jtag_all';
         streamBuildLogs(runningBuild.id, inferredStage);
+      } else {
+        actionLockRef.current = false;
+        setIsBuildRunning(false);
+        setActiveBuildStage(null);
       }
       setOutputNotes([
         `[${new Date().toLocaleTimeString()}] Loaded ${detail.project.name} (${detail.nodes.length} blocks, ${detail.edges.length} nets, ${detail.pins.length} EBAZ4205 pins).`,
@@ -770,24 +787,62 @@ export default function StudioEditor() {
     }
   }, [enqueueSync, projectId]);
 
+  const beginImmediateJobFeedback = useCallback(
+    (stage: 'vivado' | 'vitis' | 'jtag_pl' | 'jtag_all', message: string) => {
+      actionLockRef.current = true;
+      setIsBuildRunning(true);
+      setActiveBuildStage(stage);
+      setTerminalTab('build');
+      setTerminalCollapsed(false);
+      setBuildLogs([`[INFO] ${message}`]);
+    },
+    []
+  );
+
+  const resetJobLock = useCallback(() => {
+    actionLockRef.current = false;
+    setIsBuildRunning(false);
+    setActiveBuildStage(null);
+  }, []);
+
   const handleRunVivado = async () => {
+    if (actionLockRef.current || isBuildRunning) return;
+    beginImmediateJobFeedback(
+      'vivado',
+      'Starting Vivado Bitstream build — saving latest schematic edits & queueing job...'
+    );
     try {
       await flushPendingGraphSave();
       const res = await api.triggerVivadoBuild(projectId);
-      streamBuildLogs(res.buildId, 'vivado');
+      setBuildLogs((prev) => [
+        ...prev,
+        `[INFO] Build #${res.buildId} accepted by backend — connecting to live log stream...`,
+      ]);
+      streamBuildLogs(res.buildId, 'vivado', true);
       void refreshVersions();
     } catch (err) {
+      resetJobLock();
       reportActionError('Vivado Bitstream', err);
     }
   };
 
   const handleRunVitis = async () => {
+    if (actionLockRef.current || isBuildRunning) return;
+    beginImmediateJobFeedback(
+      'vitis',
+      'Starting SDK (C/C++ FreeRTOS) build — saving latest schematic edits & queueing job...'
+    );
     try {
       await flushPendingGraphSave();
       const res = await api.triggerVitisBuild(projectId);
-      streamBuildLogs(res.buildId, 'vitis');
+      setBuildLogs((prev) => [
+        ...prev,
+        `[INFO] Build #${res.buildId} accepted by backend — connecting to live log stream...`,
+      ]);
+      streamBuildLogs(res.buildId, 'vitis', true);
       void refreshVersions();
     } catch (err) {
+      resetJobLock();
       reportActionError('Build (C/C++ SDK)', err);
     }
   };
@@ -795,11 +850,20 @@ export default function StudioEditor() {
   const handleFlash = async (
     transport: 'jtag_pl' | 'jtag_all' | 'jtag' | 'ssh' | 'uart' | 'both' = 'jtag_all'
   ) => {
+    if (actionLockRef.current || isBuildRunning) return;
+    const stage: 'jtag_pl' | 'jtag_all' = transport === 'jtag_pl' ? 'jtag_pl' : 'jtag_all';
+    const label = transport === 'jtag_pl' ? 'Program PL (JTAG)' : 'Deploy & Run (JTAG)';
+    beginImmediateJobFeedback(stage, `Starting ${label} — queueing target flash job...`);
     try {
       const res = await api.triggerFlash(projectId, transport);
-      streamBuildLogs(res.buildId, transport === 'jtag_pl' ? 'jtag_pl' : 'jtag_all');
+      setBuildLogs((prev) => [
+        ...prev,
+        `[INFO] Flash job #${res.buildId} accepted by backend — connecting to live log stream...`,
+      ]);
+      streamBuildLogs(res.buildId, stage, true);
     } catch (err) {
-      reportActionError(transport === 'jtag_pl' ? 'Program PL (JTAG)' : 'Deploy & Run (JTAG)', err);
+      resetJobLock();
+      reportActionError(label, err);
     }
   };
 

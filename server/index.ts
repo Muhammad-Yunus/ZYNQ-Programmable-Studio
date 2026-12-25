@@ -981,13 +981,14 @@ apiRouter.post('/projects/:id/build/vivado', (req, res) => {
     return;
   }
 
+  const initialLog = `[INFO] Vivado Bitstream build queued for ${project.name} (${project.toolchainMode} mode) — generating workspace files & running preflight checks...`;
   const run = db
     .insert(buildRuns)
     .values({
       projectId: id,
       stage: 'vivado_bitstream',
       status: 'running',
-      logsText: '',
+      logsText: initialLog,
       createdAt: new Date().toISOString(),
     })
     .returning()
@@ -998,21 +999,29 @@ apiRouter.post('/projects/:id/build/vivado', (req, res) => {
       id,
       `Auto: Before Vivado Build #${run.id}`,
       'Automatic snapshot captured when starting Vivado bitstream synthesis.',
-      'auto_vivado'
+      'auto_vivado',
+      getTraceId(req)
     );
   } catch (err) {
     serverLog('WARN', 'VERSION', `Auto-snapshot skipped for build #${run.id}: ${(err as Error).message}`);
   }
 
   serverLog('INFO', 'BUILD', `Queued Vivado build #${run.id}`, {
+    traceId: getTraceId(req),
     projectId: id,
     mode: project.toolchainMode,
   });
-  if (project.toolchainMode === 'real') {
-    void runRealVivadoBuild(run.id, id);
-  } else {
-    void runMockVivadoBuild(run.id, id);
-  }
+  setImmediate(() => {
+    const job =
+      project.toolchainMode === 'real'
+        ? runRealVivadoBuild(run.id, id)
+        : runMockVivadoBuild(run.id, id);
+    job.catch((err: unknown) => {
+      serverLog('ERROR', 'BUILD', `Uncaught error in Vivado build #${run.id}: ${(err as Error).message}`, {
+        projectId: id,
+      });
+    });
+  });
   res.status(202).json({ buildId: run.id, build: run });
 });
 
@@ -1036,13 +1045,14 @@ apiRouter.post('/projects/:id/build/vitis', (req, res) => {
     return;
   }
 
+  const initialLog = `[INFO] SDK (C/C++ FreeRTOS) build queued for ${project.name} (${project.toolchainMode} mode) — generating workspace files & running preflight checks...`;
   const run = db
     .insert(buildRuns)
     .values({
       projectId: id,
       stage: 'vitis_elf',
       status: 'running',
-      logsText: '',
+      logsText: initialLog,
       createdAt: new Date().toISOString(),
     })
     .returning()
@@ -1053,21 +1063,29 @@ apiRouter.post('/projects/:id/build/vitis', (req, res) => {
       id,
       `Auto: Before SDK Build #${run.id}`,
       'Automatic snapshot captured when starting C/C++ FreeRTOS SDK build.',
-      'auto_vitis'
+      'auto_vitis',
+      getTraceId(req)
     );
   } catch (err) {
     serverLog('WARN', 'VERSION', `Auto-snapshot skipped for SDK build #${run.id}: ${(err as Error).message}`);
   }
 
   serverLog('INFO', 'BUILD', `Queued Vitis build #${run.id}`, {
+    traceId: getTraceId(req),
     projectId: id,
     mode: project.toolchainMode,
   });
-  if (project.toolchainMode === 'real') {
-    void runRealVitisBuild(run.id, id);
-  } else {
-    void runMockVitisBuild(run.id, id);
-  }
+  setImmediate(() => {
+    const job =
+      project.toolchainMode === 'real'
+        ? runRealVitisBuild(run.id, id)
+        : runMockVitisBuild(run.id, id);
+    job.catch((err: unknown) => {
+      serverLog('ERROR', 'BUILD', `Uncaught error in Vitis build #${run.id}: ${(err as Error).message}`, {
+        projectId: id,
+      });
+    });
+  });
   res.status(202).json({ buildId: run.id, build: run });
 });
 
@@ -1102,29 +1120,37 @@ apiRouter.post('/projects/:id/flash', (req, res) => {
       ? rawT
       : 'jtag_all';
 
+  const initialLog = `[INFO] Target flash (${transport}) queued for ${project.name} (${project.toolchainMode} mode) — preparing scripts & JTAG preflight...`;
   const run = db
     .insert(buildRuns)
     .values({
       projectId: id,
       stage: 'flash_target',
       status: 'running',
-      logsText: '',
+      logsText: initialLog,
       createdAt: new Date().toISOString(),
     })
     .returning()
     .get();
 
   serverLog('INFO', 'FLASH', `Queued target flash #${run.id}`, {
+    traceId: getTraceId(req),
     projectId: id,
     transport,
     jtagServer: project.jtagServer,
     mode: project.toolchainMode,
   });
-  if (project.toolchainMode === 'real') {
-    void runRealFlashTarget(run.id, id, transport);
-  } else {
-    void runMockFlashTarget(run.id, id, transport);
-  }
+  setImmediate(() => {
+    const job =
+      project.toolchainMode === 'real'
+        ? runRealFlashTarget(run.id, id, transport)
+        : runMockFlashTarget(run.id, id, transport);
+    job.catch((err: unknown) => {
+      serverLog('ERROR', 'FLASH', `Uncaught error in flash #${run.id}: ${(err as Error).message}`, {
+        projectId: id,
+      });
+    });
+  });
   res.status(202).json({ buildId: run.id, build: run });
 });
 
