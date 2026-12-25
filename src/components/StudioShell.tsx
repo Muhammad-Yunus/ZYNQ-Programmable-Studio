@@ -251,9 +251,12 @@ export default function StudioShell({
               disabled={isBuildRunning}
               onClick={onBuildSdk}
               style={{
-                backgroundColor: 'rgba(255, 252, 232, 0.9)',
+                backgroundColor:
+                  activeBuildStage === 'vitis' ? '#FAF5D4' : 'rgba(255, 252, 232, 0.9)',
                 color: '#1F1B06',
-                borderColor: '#9E8D03',
+                borderColor: activeBuildStage === 'vitis' ? '#7D6F02' : '#9E8D03',
+                cursor: activeBuildStage === 'vitis' ? 'wait' : isBuildRunning ? 'not-allowed' : 'pointer',
+                opacity: isBuildRunning && activeBuildStage !== 'vitis' ? 0.55 : 1,
               }}
             >
               <span className="whitespace-nowrap">
@@ -273,6 +276,8 @@ export default function StudioShell({
                 backgroundColor: '#353004',
                 color: '#FCFAEB',
                 borderColor: '#353004',
+                cursor: activeBuildStage === 'jtag_pl' ? 'wait' : isBuildRunning ? 'not-allowed' : 'pointer',
+                opacity: isBuildRunning && activeBuildStage !== 'jtag_pl' ? 0.55 : 1,
               }}
             >
               <span className="whitespace-nowrap">
@@ -292,6 +297,8 @@ export default function StudioShell({
                 backgroundColor: '#1F1B06',
                 color: '#FAF5D4',
                 borderColor: '#1F1B06',
+                cursor: activeBuildStage === 'jtag_all' ? 'wait' : isBuildRunning ? 'not-allowed' : 'pointer',
+                opacity: isBuildRunning && activeBuildStage !== 'jtag_all' ? 0.55 : 1,
               }}
             >
               <span className="whitespace-nowrap">

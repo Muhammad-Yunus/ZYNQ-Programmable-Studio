@@ -805,12 +805,22 @@ export default function StudioEditor() {
     setActiveBuildStage(null);
   }, []);
 
+  const waitForNextPaint = () =>
+    new Promise<void>((resolve) => {
+      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        window.requestAnimationFrame(() => resolve());
+      } else {
+        resolve();
+      }
+    });
+
   const handleRunVivado = async () => {
     if (actionLockRef.current || isBuildRunning) return;
     beginImmediateJobFeedback(
       'vivado',
       'Starting Vivado Bitstream build — saving latest schematic edits & queueing job...'
     );
+    await waitForNextPaint();
     try {
       await flushPendingGraphSave();
       const res = await api.triggerVivadoBuild(projectId);
@@ -832,6 +842,7 @@ export default function StudioEditor() {
       'vitis',
       'Starting SDK (C/C++ FreeRTOS) build — saving latest schematic edits & queueing job...'
     );
+    await waitForNextPaint();
     try {
       await flushPendingGraphSave();
       const res = await api.triggerVitisBuild(projectId);
@@ -854,6 +865,7 @@ export default function StudioEditor() {
     const stage: 'jtag_pl' | 'jtag_all' = transport === 'jtag_pl' ? 'jtag_pl' : 'jtag_all';
     const label = transport === 'jtag_pl' ? 'Program PL (JTAG)' : 'Deploy & Run (JTAG)';
     beginImmediateJobFeedback(stage, `Starting ${label} — queueing target flash job...`);
+    await waitForNextPaint();
     try {
       const res = await api.triggerFlash(projectId, transport);
       setBuildLogs((prev) => [
@@ -1064,6 +1076,8 @@ export default function StudioEditor() {
               logs={buildLogs}
               outputNotes={outputNotes}
               isRunning={isBuildRunning}
+              builds={builds}
+              activeBuildStage={activeBuildStage}
               nodes={nodes}
               project={project}
               collapsed={terminalCollapsed}
@@ -1113,6 +1127,8 @@ export default function StudioEditor() {
                 logs={buildLogs}
                 outputNotes={outputNotes}
                 isRunning={isBuildRunning}
+                builds={builds}
+                activeBuildStage={activeBuildStage}
                 nodes={nodes}
                 project={project}
                 collapsed={terminalCollapsed}

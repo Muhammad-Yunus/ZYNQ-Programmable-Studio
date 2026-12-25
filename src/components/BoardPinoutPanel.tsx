@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Button,
   Dialog,
@@ -35,6 +35,7 @@ interface BoardPinoutPanelProps {
 
 const STAGE_W = 860;
 const STAGE_H = 526;
+const RIGHT_COL_TOP = 132;
 
 const JTAG_ROWS = [
   ['NC', 'GND'],
@@ -76,6 +77,34 @@ export default function BoardPinoutPanel({
   const [signalLabel, setSignalLabel] = useState<string>('GPIO_DATA1_0');
   const [ioStandard, setIoStandard] = useState<string>('LVCMOS33');
   const [direction, setDirection] = useState<'in' | 'out' | 'inout'>('out');
+  const inlineRightColRef = useRef<HTMLDivElement>(null);
+  const [rightAnchorYs, setRightAnchorYs] = useState({ jtag: 194, rtc: 298, pwr: 368 });
+
+  useLayoutEffect(() => {
+    const col = inlineRightColRef.current;
+    if (!col) return;
+    const measure = () => {
+      const cards = col.children;
+      if (cards.length < 3) return;
+      const mid = (el: Element) => {
+        const h = el as HTMLElement;
+        return Math.round(RIGHT_COL_TOP + h.offsetTop + h.offsetHeight / 2);
+      };
+      const next = { jtag: mid(cards[0]), rtc: mid(cards[1]), pwr: mid(cards[2]) };
+      setRightAnchorYs((prev) =>
+        prev.jtag === next.jtag && prev.rtc === next.rtc && prev.pwr === next.pwr ? prev : next
+      );
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(col);
+    Array.from(col.children).forEach((child) => ro.observe(child));
+    const fontsReady = (document as Document & { fonts?: { ready: Promise<unknown> } }).fonts?.ready;
+    if (fontsReady) {
+      void fontsReady.then(measure);
+    }
+    return () => ro.disconnect();
+  }, []);
 
   useEffect(() => {
     const el = stageViewportRef.current;
@@ -268,9 +297,11 @@ export default function BoardPinoutPanel({
       'M 417 82 L 417 110 L 391 150', // UART -> 4-pin UART header
       'M 550 98 L 550 112 L 478 149', // SD Card -> MicroSD slot
       'M 665 92 L 665 104 L 552 141', // FAN Socket -> J5/J3
-      'M 722 198 L 605 198 L 523 220', // JTAG -> Black 2x7 header
-      'M 722 293 L 482 293', // RTC DS1307 -> RTC IC
-      'M 722 356 L 639 356', // 12V Power -> Molex 6-pin
+      `M 722 ${rightAnchorYs.jtag} L 605 ${rightAnchorYs.jtag} L 523 220`, // JTAG -> Black 2x7 header
+      Math.abs(rightAnchorYs.rtc - 293) <= 2
+        ? 'M 722 293 L 482 293'
+        : `M 722 ${rightAnchorYs.rtc} L 650 ${rightAnchorYs.rtc} L 620 293 L 482 293`, // RTC DS1307 -> RTC IC
+      `M 722 ${rightAnchorYs.pwr} L 664 ${rightAnchorYs.pwr} L 639 356`, // 12V Power -> Molex 6-pin
       'M 138 291 L 339 291', // PL XTAL 50MHz -> N18 pad
       'M 145 436 L 145 426 L 262 376', // DATA3
       'M 430 436 L 430 426 L 396 376', // DATA2
@@ -298,9 +329,9 @@ export default function BoardPinoutPanel({
           }}
           className="bg-[#F8F9FB] select-none overflow-hidden"
         >
-          {/* Perspective EBAZ4205 PCB Photo locked to exact 2433:1370 aspect ratio inside compact 860x526 stage */}
+          {/* Perspective EBAZ4205 PCB cutout (transparent WebP matching 16:9 framing) */}
           <img
-            src="/assets/ebaz4205-board.jpg"
+            src="/assets/aistudio/ebaz4205-board_fd0f4588.webp"
             alt="EBAZ4205 Zynq-7010 Board"
             referrerPolicy="no-referrer"
             style={{
@@ -310,7 +341,7 @@ export default function BoardPinoutPanel({
               width: 564,
               height: 318,
             }}
-            className="object-fill rounded-[4px] border border-slate-200 shadow-xs pointer-events-none z-0"
+            className="object-contain drop-shadow-[0_6px_12px_rgba(15,23,42,0.16)] pointer-events-none z-0"
           />
 
           {/* Unified Theme SVG Leader Lines & Pin Anchor Dots */}
@@ -597,65 +628,72 @@ export default function BoardPinoutPanel({
             </div>
           </div>
 
-          {/* 8. RIGHT COLUMN: JTAG 2x7 Header (x: 722..854, y: 122..250) */}
-          <div style={{ left: 722, top: 122, width: 132 }} className={`absolute z-20 ${cardClass(false)}`}>
-            <div className={cardHeaderClass(false)}>
-              <span>JTAG Debug</span>
-              <span className="font-mono text-[7.5px] text-slate-500">2×7</span>
+          {/* 8–10. RIGHT COLUMN: Stacked via flex so JTAG, RTC DS1307, and 12V Power never overlap */}
+          <div
+            ref={markerSuffix === 'inline' ? inlineRightColRef : undefined}
+            style={{ left: 722, top: RIGHT_COL_TOP, width: 132 }}
+            className="absolute z-20 flex flex-col gap-[14px]"
+          >
+            {/* 8. JTAG 2x7 Header */}
+            <div className={cardClass(false)}>
+              <div className={cardHeaderClass(false)}>
+                <span>JTAG Debug</span>
+                <span className="font-mono text-[7.5px] text-slate-500">2×7</span>
+              </div>
+              <div className="p-1 space-y-[2px] text-[8px]">
+                {JTAG_ROWS.map(([sig, gnd], idx) => (
+                  <div key={idx} className="grid grid-cols-2 gap-1 font-mono leading-tight">
+                    <span
+                      className={`px-1 rounded-[2px] text-center ${
+                        sig === 'Vref'
+                          ? 'bg-red-600 text-white font-semibold'
+                          : sig === 'NC'
+                          ? 'bg-slate-100 text-slate-500'
+                          : 'bg-blue-50 text-blue-800 font-semibold'
+                      }`}
+                    >
+                      {sig}
+                    </span>
+                    <span className="px-1 rounded-[2px] bg-slate-600 text-white text-center">
+                      {gnd}
+                    </span>
+                  </div>
+                ))}
+              </div>
             </div>
-            <div className="p-1 space-y-[2px] text-[8px]">
-              {JTAG_ROWS.map(([sig, gnd], idx) => (
-                <div key={idx} className="grid grid-cols-2 gap-1 font-mono leading-tight">
-                  <span
-                    className={`px-1 rounded-[2px] text-center ${
-                      sig === 'Vref'
-                        ? 'bg-red-600 text-white font-semibold'
-                        : sig === 'NC'
-                        ? 'bg-slate-100 text-slate-500'
-                        : 'bg-blue-50 text-blue-800 font-semibold'
-                    }`}
-                  >
-                    {sig}
-                  </span>
-                  <span className="px-1 rounded-[2px] bg-slate-600 text-white text-center">
-                    {gnd}
-                  </span>
+
+            {/* 9. RTC DS1307 */}
+            <div className={cardClass(false)}>
+              <div className={cardHeaderClass(false)}>
+                <span>RTC DS1307</span>
+                <span className="font-mono text-[7.5px] text-slate-500">I2C0</span>
+              </div>
+              <div className="p-1 space-y-[2px] text-[8px] font-mono leading-none">
+                <div className="flex justify-between items-center px-1.5 py-[3px] rounded-[2px] bg-slate-50 border border-slate-200">
+                  <span className="text-blue-700 font-semibold">SCL</span>
+                  <span className="text-slate-800">MIO26</span>
                 </div>
-              ))}
-            </div>
-          </div>
-
-          {/* 9. RIGHT COLUMN: RTC DS1307 (x: 722..854, y: 266..318) */}
-          <div style={{ left: 722, top: 266, width: 132 }} className={`absolute z-20 ${cardClass(false)}`}>
-            <div className={cardHeaderClass(false)}>
-              <span>RTC DS1307</span>
-              <span className="font-mono text-[7.5px] text-slate-500">I2C0</span>
-            </div>
-            <div className="p-1 space-y-[3px] text-[8px] font-mono">
-              <div className="flex justify-between items-center px-1 py-[2px] rounded-[2px] bg-slate-50 border border-slate-200">
-                <span className="text-blue-700 font-semibold">SCL</span>
-                <span className="text-slate-800">MIO26</span>
-              </div>
-              <div className="flex justify-between items-center px-1 py-[2px] rounded-[2px] bg-slate-50 border border-slate-200">
-                <span className="text-blue-700 font-semibold">SDA</span>
-                <span className="text-slate-800">MIO27</span>
+                <div className="flex justify-between items-center px-1.5 py-[3px] rounded-[2px] bg-slate-50 border border-slate-200">
+                  <span className="text-blue-700 font-semibold">SDA</span>
+                  <span className="text-slate-800">MIO27</span>
+                </div>
               </div>
             </div>
-          </div>
 
-          {/* 10. RIGHT COLUMN: 12V Power Molex 6-Pin (x: 722..854, y: 332..392) */}
-          <div style={{ left: 722, top: 332, width: 132 }} className={`absolute z-20 ${cardClass(false)}`}>
-            <div className={cardHeaderClass(false)}>
-              <span>12V Power (Molex)</span>
-              <span className="font-mono text-[7.5px] text-slate-500">2×3</span>
-            </div>
-            <div className="p-1 grid grid-cols-3 gap-0.5 text-[7.5px] font-mono text-center">
-              <div className="rounded-[2px] bg-slate-600 text-white py-[3px]">GND</div>
-              <div className="rounded-[2px] bg-slate-600 text-white py-[3px]">GND</div>
-              <div className="rounded-[2px] bg-slate-600 text-white py-[3px]">GND</div>
-              <div className="rounded-[2px] bg-red-600 text-white py-[3px] font-semibold">+12V</div>
-              <div className="rounded-[2px] bg-red-600 text-white py-[3px] font-semibold">+12V</div>
-              <div className="rounded-[2px] bg-red-600 text-white py-[3px] font-semibold">+12V</div>
+            {/* 10. 12V Power Molex 6-Pin */}
+            <div className={cardClass(false)}>
+              <div className={cardHeaderClass(false)}>
+                <span>12V Power (Molex)</span>
+                <span className="font-mono text-[7.5px] text-slate-500">2×3</span>
+              </div>
+              <div className="p-1 grid grid-cols-3 gap-0.5 text-[7.5px] font-mono leading-none text-center">
+                <div className="rounded-[2px] bg-slate-600 text-white py-[4px]">GND</div>
+                <div className="rounded-[2px] bg-slate-600 text-white py-[4px]">GND</div>
+                <div className="rounded-[2px] bg-slate-600 text-white py-[4px]">GND</div>
+                <div className="rounded-[2px] bg-red-600 text-white py-[4px] font-semibold">+12V</div>
+                <div className="rounded-[2px] bg-red-600 text-white py-[4px] font-semibold">+12V</div>
+                <div className="rounded-[2px] bg-red-600 text-white py-[4px] font-semibold">+12V</div>
+              </div>
             </div>
           </div>
 

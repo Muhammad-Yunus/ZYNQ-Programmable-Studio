@@ -2,17 +2,21 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Spinner } from '@fluentui/react-components';
 import {
   ArrowDownload16Regular,
+  CheckmarkCircle16Filled,
   ChevronDown16Regular,
+  ChevronRight12Regular,
   ChevronUp16Regular,
+  Circle16Regular,
   Code16Regular,
   Delete16Regular,
+  DismissCircle16Filled,
   Maximize16Regular,
   Play16Regular,
   PlugConnected16Regular,
   Pulse20Regular,
   Stop16Regular,
 } from '@fluentui/react-icons';
-import type { ProjectRecord, SchematicNode } from '../shared/types';
+import type { BuildRunRecord, ProjectRecord, SchematicNode } from '../shared/types';
 import SerialClientView from './SerialClientView';
 
 export type TerminalTab = 'output' | 'build' | 'serial' | 'axi' | 'telemetry';
@@ -23,11 +27,215 @@ interface TerminalPanelProps {
   logs: string[];
   outputNotes: string[];
   isRunning: boolean;
+  builds?: BuildRunRecord[];
+  activeBuildStage?: 'vivado' | 'vitis' | 'jtag_pl' | 'jtag_all' | null;
   nodes: SchematicNode[];
   project: ProjectRecord;
   collapsed: boolean;
   onToggleCollapse: () => void;
   onSerialConnectionChange?: (connected: boolean, label: string) => void;
+}
+
+type PipelineStageStatus = 'idle' | 'running' | 'success' | 'failed';
+
+interface PipelineStageView {
+  key: 'synth' | 'pnr' | 'bit' | 'sdk';
+  label: string;
+  shortLabel: string;
+  status: PipelineStageStatus;
+  detail: string;
+  cached?: boolean;
+}
+
+function formatShortDuration(ms: number | null | undefined): string | null {
+  if (!ms || ms <= 0) return null;
+  const sec = Math.round(ms / 1000);
+  if (sec < 60) return `${Math.max(1, sec)}s`;
+  const min = Math.floor(sec / 60);
+  const rem = sec % 60;
+  return rem > 0 ? `${min}m ${rem}s` : `${min}m`;
+}
+
+function extractWnsFromLog(text: string): string | null {
+  const tableMatch = text.match(/WNS\(ns\)[^\n]*\n[\s-]+\n\s*([+-]?\d+\.\d+)/i);
+  if (tableMatch) {
+    const val = parseFloat(tableMatch[1]);
+    return `${val >= 0 ? '+' : ''}${val.toFixed(3)}ns`;
+  }
+  const inlineMatch = text.match(/\bWNS\s*[:=]\s*([+-]?\d+\.\d+)\s*ns?/i);
+  if (inlineMatch) {
+    const val = parseFloat(inlineMatch[1]);
+    return `${val >= 0 ? '+' : ''}${val.toFixed(3)}ns`;
+  }
+  return null;
+}
+
+function pickLatestBuild(
+  builds: BuildRunRecord[],
+  stage: BuildRunRecord['stage']
+): BuildRunRecord | undefined {
+  let best: BuildRunRecord | undefined;
+  for (const b of builds) {
+    if (b.stage !== stage) continue;
+    if (!best || b.id > best.id) best = b;
+  }
+  return best;
+}
+
+function deriveBuildPipeline(
+  builds: BuildRunRecord[],
+  activeBuildStage: TerminalPanelProps['activeBuildStage'],
+  liveLogs: string[]
+): {
+  stages: PipelineStageView[];
+  hwBuildId: number | null;
+  sdkBuildId: number | null;
+  cacheModeLabel: string | null;
+} {
+  const latestVivado = pickLatestBuild(builds, 'vivado_bitstream');
+  const latestVitis = pickLatestBuild(builds, 'vitis_elf');
+  const liveText = liveLogs.join('\n');
+
+  const vivadoText = activeBuildStage === 'vivado' ? liveText : latestVivado?.logsText || '';
+  const vitisText = activeBuildStage === 'vitis' ? liveText : latestVitis?.logsText || '';
+
+  const hwCached = /\[CACHE\] Hardware inputs unchanged|\(cached\)/i.test(vivadoText);
+  const hwIncremental = /\[CACHE\] Incremental mode/i.test(vivadoText);
+  const hwFull = /\[CACHE\] Full build mode/i.test(vivadoText);
+  const hwWns = extractWnsFromLog(vivadoText);
+  const hwDur = formatShortDuration(latestVivado?.durationMs);
+
+  const reachedBit =
+    /write_bitstream|write_hw_platform|\[POSTFLIGHT\][^\n]*\.bit|Generating bitstream/i.test(
+      vivadoText
+    );
+  const reachedPnr =
+    /impl_1|opt_design|place_design|route_design|phys_opt_design|Place & Route/i.test(vivadoText);
+  const reachedSynth = /synth_1|Running synth_design|launch_runs synth_1|Synthesis/i.test(vivadoText);
+
+  let synthStatus: PipelineStageStatus = 'idle';
+  let pnrStatus: PipelineStageStatus = 'idle';
+  let bitStatus: PipelineStageStatus = 'idle';
+  let synthDetail = 'Not built';
+  let pnrDetail = 'Not built';
+  let bitDetail = 'Not built';
+
+  if (activeBuildStage === 'vivado' || latestVivado?.status === 'running') {
+    if (hwCached) {
+      synthStatus = 'success';
+      pnrStatus = 'success';
+      bitStatus = 'running';
+      synthDetail = 'Cached';
+      pnrDetail = 'Cached';
+      bitDetail = 'Reusing...';
+    } else if (reachedBit) {
+      synthStatus = 'success';
+      pnrStatus = 'success';
+      bitStatus = 'running';
+      synthDetail = 'Done';
+      pnrDetail = 'Done';
+      bitDetail = 'Writing .bit/.xsa';
+    } else if (reachedPnr) {
+      synthStatus = 'success';
+      pnrStatus = 'running';
+      synthDetail = 'Done';
+      pnrDetail = hwIncremental ? 'Incr. P&R...' : 'Routing...';
+    } else {
+      synthStatus = 'running';
+      synthDetail = reachedSynth ? 'Synthesizing...' : 'Preparing BD...';
+    }
+  } else if (latestVivado?.status === 'success') {
+    synthStatus = 'success';
+    pnrStatus = 'success';
+    bitStatus = 'success';
+    synthDetail = hwCached ? 'Cached' : hwIncremental ? 'Reused' : 'Done';
+    pnrDetail = hwCached ? 'Cached' : hwIncremental ? 'Incr. done' : 'Done';
+    bitDetail = hwWns ? `WNS ${hwWns}` : hwDur || (hwCached ? 'Cached' : 'Done');
+  } else if (latestVivado?.status === 'failed') {
+    if (reachedBit) {
+      synthStatus = 'success';
+      pnrStatus = 'success';
+      bitStatus = 'failed';
+      synthDetail = 'Done';
+      pnrDetail = 'Done';
+      bitDetail = 'Failed';
+    } else if (reachedPnr) {
+      synthStatus = 'success';
+      pnrStatus = 'failed';
+      synthDetail = 'Done';
+      pnrDetail = 'Failed';
+    } else {
+      synthStatus = 'failed';
+      synthDetail = 'Failed';
+    }
+  }
+
+  const bspCached = /\[BSP\] Reusing up-to-date FreeRTOS BSP/i.test(vitisText);
+  const hasBootBin =
+    /BOOT\.BIN: present|Bootimage generated successfully|build\/BOOT\.BIN/i.test(vitisText);
+  const sdkDur = formatShortDuration(latestVitis?.durationMs);
+
+  let sdkStatus: PipelineStageStatus = 'idle';
+  let sdkDetail = 'Not built';
+  if (activeBuildStage === 'vitis' || latestVitis?.status === 'running') {
+    sdkStatus = 'running';
+    sdkDetail = bspCached ? 'BSP cached...' : 'Building...';
+  } else if (latestVitis?.status === 'success') {
+    sdkStatus = 'success';
+    const outLabel = hasBootBin ? 'ELF + BOOT' : 'ELF';
+    sdkDetail = bspCached ? `${outLabel} · cached` : sdkDur ? `${outLabel} · ${sdkDur}` : outLabel;
+  } else if (latestVitis?.status === 'failed') {
+    sdkStatus = 'failed';
+    sdkDetail = 'Failed';
+  }
+
+  const cacheModeLabel = hwCached
+    ? 'HW: Cached'
+    : hwIncremental
+    ? 'HW: Incremental'
+    : hwFull
+    ? 'HW: Full'
+    : null;
+
+  return {
+    stages: [
+      {
+        key: 'synth',
+        label: 'Synthesis',
+        shortLabel: 'Synth',
+        status: synthStatus,
+        detail: synthDetail,
+        cached: hwCached && synthStatus === 'success',
+      },
+      {
+        key: 'pnr',
+        label: 'Place & Route',
+        shortLabel: 'P&R',
+        status: pnrStatus,
+        detail: pnrDetail,
+        cached: (hwCached || hwIncremental) && pnrStatus === 'success',
+      },
+      {
+        key: 'bit',
+        label: 'Bitstream & XSA',
+        shortLabel: 'Bit',
+        status: bitStatus,
+        detail: bitDetail,
+        cached: hwCached && bitStatus === 'success',
+      },
+      {
+        key: 'sdk',
+        label: 'SDK & BOOT.BIN',
+        shortLabel: 'SDK',
+        status: sdkStatus,
+        detail: sdkDetail,
+        cached: bspCached && sdkStatus === 'success',
+      },
+    ],
+    hwBuildId: latestVivado?.id ?? null,
+    sdkBuildId: latestVitis?.id ?? null,
+    cacheModeLabel,
+  };
 }
 
 const MAX_SCOPE_SAMPLES = 256;
@@ -142,6 +350,8 @@ export default function TerminalPanel({
   logs,
   outputNotes,
   isRunning,
+  builds = [],
+  activeBuildStage = null,
   nodes,
   project,
   collapsed,
@@ -157,6 +367,11 @@ export default function TerminalPanel({
   const [serialLabel, setSerialLabel] = useState('');
   const [serialRxBytes, setSerialRxBytes] = useState(0);
   const [samples, setSamples] = useState<number[]>([]);
+
+  const pipeline = useMemo(
+    () => deriveBuildPipeline(builds, activeBuildStage, logs),
+    [builds, activeBuildStage, logs]
+  );
 
   const handleConnectionChange = useCallback(
     (connected: boolean, label: string) => {
@@ -350,6 +565,25 @@ export default function TerminalPanel({
                 Running...
               </span>
             )}
+            <span
+              className="inline-flex items-center gap-[3px] ml-0.5"
+              title={pipeline.stages.map((s) => `${s.label}: ${s.detail}`).join(' | ')}
+            >
+              {pipeline.stages.map((st) => (
+                <span
+                  key={st.key}
+                  className={`w-[7px] h-[7px] rounded-full inline-block ${
+                    st.status === 'success'
+                      ? 'bg-emerald-500'
+                      : st.status === 'running'
+                      ? 'bg-amber-500 animate-pulse'
+                      : st.status === 'failed'
+                      ? 'bg-red-500'
+                      : 'bg-slate-300'
+                  }`}
+                />
+              ))}
+            </span>
           </button>
 
           <button
@@ -487,18 +721,89 @@ export default function TerminalPanel({
         className={`flex-1 overflow-auto bg-white ${collapsed ? 'hidden' : ''}`}
       >
         {activeTab === 'build' && (
-          <div className="p-3 font-mono text-[11.5px] leading-[1.55] text-slate-800 space-y-0.5">
-            {logs.length === 0 ? (
-              <div className="text-slate-500">
-                No build or flash runs recorded yet. Click &quot;Build (C/C++ SDK)&quot;, &quot;Program PL (JTAG)&quot;, or &quot;Deploy &amp; Run (JTAG)&quot;.
+          <div className="flex flex-col min-h-full">
+            {/* Compact Sticky Build Pipeline Bar (Synthesis -> P&R -> Bitstream -> SDK) */}
+            <div className="sticky top-0 z-10 px-3 py-1.5 bg-[#F8F9FB] border-b border-slate-200 flex items-center justify-between gap-2 overflow-x-auto">
+              <div className="flex items-center gap-1 min-w-0">
+                {pipeline.stages.map((st, idx) => (
+                  <div key={st.key} className="flex items-center gap-1 shrink-0">
+                    <div
+                      title={`${st.label} — ${st.detail}`}
+                      className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded border text-[11px] leading-tight ${
+                        st.status === 'success'
+                          ? 'bg-emerald-50/80 border-emerald-200 text-emerald-900'
+                          : st.status === 'running'
+                          ? 'bg-[#FAF5D4] border-[#E5D35E] text-[#353004]'
+                          : st.status === 'failed'
+                          ? 'bg-red-50 border-red-200 text-red-800'
+                          : 'bg-white border-slate-200 text-slate-500'
+                      }`}
+                    >
+                      {st.status === 'success' ? (
+                        <CheckmarkCircle16Filled className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                      ) : st.status === 'running' ? (
+                        <Spinner size="extra-tiny" />
+                      ) : st.status === 'failed' ? (
+                        <DismissCircle16Filled className="w-3.5 h-3.5 text-red-600 shrink-0" />
+                      ) : (
+                        <Circle16Regular className="w-3.5 h-3.5 text-slate-300 shrink-0" />
+                      )}
+                      <span className="font-semibold whitespace-nowrap">{st.label}</span>
+                      <span
+                        className={`font-mono text-[10px] whitespace-nowrap ${
+                          st.status === 'success'
+                            ? st.cached
+                              ? 'text-blue-700'
+                              : 'text-emerald-700'
+                            : st.status === 'running'
+                            ? 'text-[#645905]'
+                            : st.status === 'failed'
+                            ? 'text-red-600'
+                            : 'text-slate-400'
+                        }`}
+                      >
+                        {st.detail}
+                      </span>
+                    </div>
+                    {idx < pipeline.stages.length - 1 && (
+                      <ChevronRight12Regular className="w-3 h-3 text-slate-300 shrink-0" />
+                    )}
+                  </div>
+                ))}
               </div>
-            ) : (
-              logs.map((line, i) => (
-                <div key={i} className={getLogLineClassName(line)}>
-                  {line}
+
+              {(pipeline.cacheModeLabel || pipeline.hwBuildId || pipeline.sdkBuildId) && (
+                <div className="flex items-center gap-2 shrink-0 text-[10.5px] font-mono text-slate-500">
+                  {pipeline.cacheModeLabel && (
+                    <span className="text-blue-700 font-medium">{pipeline.cacheModeLabel}</span>
+                  )}
+                  {(pipeline.hwBuildId || pipeline.sdkBuildId) && (
+                    <span className="text-slate-500">
+                      {[
+                        pipeline.hwBuildId ? `HW #${pipeline.hwBuildId}` : null,
+                        pipeline.sdkBuildId ? `SDK #${pipeline.sdkBuildId}` : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </span>
+                  )}
                 </div>
-              ))
-            )}
+              )}
+            </div>
+
+            <div className="p-3 font-mono text-[11.5px] leading-[1.55] text-slate-800 space-y-0.5">
+              {logs.length === 0 ? (
+                <div className="text-slate-500">
+                  No build or flash runs recorded yet. Click &quot;Build (C/C++ SDK)&quot;, &quot;Program PL (JTAG)&quot;, or &quot;Deploy &amp; Run (JTAG)&quot;.
+                </div>
+              ) : (
+                logs.map((line, i) => (
+                  <div key={i} className={getLogLineClassName(line)}>
+                    {line}
+                  </div>
+                ))
+              )}
+            </div>
           </div>
         )}
 

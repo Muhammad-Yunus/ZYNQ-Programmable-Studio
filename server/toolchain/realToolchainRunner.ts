@@ -125,7 +125,10 @@ function findInPath(
   return { hit: null, rejected: firstRejected };
 }
 
+let activeScanRootsCache: string[] | null = null;
+
 function getCandidateXilinxRoots(): string[] {
+  if (activeScanRootsCache) return activeScanRootsCache;
   const isWin = process.platform === 'win32';
   const roots: string[] = [];
 
@@ -203,7 +206,9 @@ function getCandidateXilinxRoots(): string[] {
     );
   }
 
-  return Array.from(new Set(roots));
+  const uniqueRoots = Array.from(new Set(roots));
+  activeScanRootsCache = uniqueRoots;
+  return uniqueRoots;
 }
 
 function findInXilinxRoots(subDirs: string[], binName: string): string | null {
@@ -374,10 +379,45 @@ function probeBinary(
   };
 }
 
-export function getLocalToolchainStatus(): ToolchainStatusResponse {
-  const vivado = probeBinary('vivado', 'VIVADO_BIN', ['vivado'], ['Vivado'], {
-    requirePathRegex: XILINX_TOOL_PATH_RE,
-  });
+const TOOLCHAIN_CACHE_TTL_MS = 60_000;
+let cachedToolchainStatus: ToolchainStatusResponse | null = null;
+let cachedToolchainEnvKey = '';
+let cachedToolchainAt = 0;
+
+function getToolchainCacheKey(): string {
+  return [
+    process.env.VIVADO_BIN || '',
+    process.env.XSCT_BIN || '',
+    process.env.VITIS_BIN || '',
+    process.env.HW_SERVER_BIN || '',
+    process.env.BOOTGEN_BIN || '',
+    process.env.ARM_GCC_BIN || '',
+    process.env.SSH_BIN || '',
+    process.env.XILINX_VIVADO || '',
+    process.env.XILINX_VITIS || '',
+    process.env.XILINX_SDK || '',
+    process.env.ARTIFACTS_DIR || '',
+    process.env.PATH || process.env.Path || '',
+  ].join('|');
+}
+
+export function getLocalToolchainStatus(forceRefresh = false): ToolchainStatusResponse {
+  const envKey = getToolchainCacheKey();
+  const now = Date.now();
+  if (
+    !forceRefresh &&
+    cachedToolchainStatus &&
+    cachedToolchainEnvKey === envKey &&
+    now - cachedToolchainAt < TOOLCHAIN_CACHE_TTL_MS
+  ) {
+    return cachedToolchainStatus;
+  }
+
+  activeScanRootsCache = null;
+  try {
+    const vivado = probeBinary('vivado', 'VIVADO_BIN', ['vivado'], ['Vivado'], {
+      requirePathRegex: XILINX_TOOL_PATH_RE,
+    });
   // Strictly resolve XSCT from Vitis / SDK (Vivado-only xsct/xsdb lacks platform create & FreeRTOS embeddedsw)
   const xsct = probeBinary('xsct', 'XSCT_BIN', ['xsct'], ['Vitis', 'SDK'], {
     requirePathRegex: XILINX_TOOL_PATH_RE,
@@ -450,24 +490,31 @@ export function getLocalToolchainStatus(): ToolchainStatusResponse {
     );
   }
 
-  return {
-    platform: `${process.platform}-${process.arch}`,
-    readyForVivado: vivado.available,
-    readyForVitis: xsct.available,
-    readyForBootgen: bootgen.available,
-    readyForJtag: xsct.available || vivado.available,
-    artifactsDir,
-    warnings,
-    tools: {
-      vivado,
-      xsct,
-      vitis,
-      hwServer,
-      bootgen,
-      armGcc,
-      ssh,
-    },
-  };
+    const result: ToolchainStatusResponse = {
+      platform: `${process.platform}-${process.arch}`,
+      readyForVivado: vivado.available,
+      readyForVitis: xsct.available,
+      readyForBootgen: bootgen.available,
+      readyForJtag: xsct.available || vivado.available,
+      artifactsDir,
+      warnings,
+      tools: {
+        vivado,
+        xsct,
+        vitis,
+        hwServer,
+        bootgen,
+        armGcc,
+        ssh,
+      },
+    };
+    cachedToolchainStatus = result;
+    cachedToolchainEnvKey = envKey;
+    cachedToolchainAt = Date.now();
+    return result;
+  } finally {
+    activeScanRootsCache = null;
+  }
 }
 
 export function getDefaultToolchainMode(status?: ToolchainStatusResponse): 'real' | 'mock' {
@@ -828,7 +875,7 @@ export function cleanupStaleRunningBuilds(): number {
 }
 
 export async function verifyLiveToolchain(): Promise<ToolchainVerifyResponse> {
-  const status = getLocalToolchainStatus();
+  const status = getLocalToolchainStatus(true);
   const checks: ToolchainVerifyCheck[] = [];
   const artifactsDir = status.artifactsDir || getArtifactsBaseDir();
 

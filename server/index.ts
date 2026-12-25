@@ -1011,7 +1011,7 @@ apiRouter.post('/projects/:id/build/vivado', (req, res) => {
     projectId: id,
     mode: project.toolchainMode,
   });
-  setImmediate(() => {
+  setTimeout(() => {
     const job =
       project.toolchainMode === 'real'
         ? runRealVivadoBuild(run.id, id)
@@ -1021,7 +1021,7 @@ apiRouter.post('/projects/:id/build/vivado', (req, res) => {
         projectId: id,
       });
     });
-  });
+  }, 25);
   res.status(202).json({ buildId: run.id, build: run });
 });
 
@@ -1075,7 +1075,7 @@ apiRouter.post('/projects/:id/build/vitis', (req, res) => {
     projectId: id,
     mode: project.toolchainMode,
   });
-  setImmediate(() => {
+  setTimeout(() => {
     const job =
       project.toolchainMode === 'real'
         ? runRealVitisBuild(run.id, id)
@@ -1085,7 +1085,7 @@ apiRouter.post('/projects/:id/build/vitis', (req, res) => {
         projectId: id,
       });
     });
-  });
+  }, 25);
   res.status(202).json({ buildId: run.id, build: run });
 });
 
@@ -1140,7 +1140,7 @@ apiRouter.post('/projects/:id/flash', (req, res) => {
     jtagServer: project.jtagServer,
     mode: project.toolchainMode,
   });
-  setImmediate(() => {
+  setTimeout(() => {
     const job =
       project.toolchainMode === 'real'
         ? runRealFlashTarget(run.id, id, transport)
@@ -1150,7 +1150,7 @@ apiRouter.post('/projects/:id/flash', (req, res) => {
         projectId: id,
       });
     });
-  });
+  }, 25);
   res.status(202).json({ buildId: run.id, build: run });
 });
 
