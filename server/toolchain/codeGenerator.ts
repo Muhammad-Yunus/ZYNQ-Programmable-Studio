@@ -1806,12 +1806,17 @@ set_property -dict [list \\
   CONFIG.PCW_EN_ENET0 {1} \\
   CONFIG.PCW_ENET0_PERIPHERAL_ENABLE {1} \\
   CONFIG.PCW_ENET0_ENET0_IO {EMIO} \\
+  CONFIG.PCW_ENET0_GRP_MDIO_ENABLE {1} \\
+  CONFIG.PCW_ENET0_GRP_MDIO_IO {EMIO} \\
   CONFIG.PCW_SD0_PERIPHERAL_ENABLE {1} \\
   CONFIG.PCW_SD0_SD0_IO {MIO 40 .. 45} \\
   CONFIG.PCW_I2C0_PERIPHERAL_ENABLE {${hasRtcI2cPs ? 1 : 0}} \\
   CONFIG.PCW_I2C0_I2C0_IO {MIO 26 .. 27} \\
+  CONFIG.PCW_EN_UART1 {1} \\
   CONFIG.PCW_UART1_PERIPHERAL_ENABLE {1} \\
   CONFIG.PCW_UART1_UART1_IO {MIO 24 .. 25} \\
+  CONFIG.PCW_UART1_BAUD_RATE {115200} \\
+  CONFIG.PCW_UART_PERIPHERAL_FREQMHZ {100} \\
   CONFIG.PCW_UIPARAM_DDR_ENABLE {1} \\
   CONFIG.PCW_UIPARAM_DDR_PARTNO {MT41K128M16JT-125} \\
   CONFIG.PCW_UIPARAM_DDR_BUS_WIDTH {16 Bit} \\
@@ -2033,6 +2038,7 @@ ${psTaskComments || ' *   [PS FreeRTOS] Default Cortex-A9 Scheduler'}
 #include "xil_exception.h"
 #include "xil_io.h"
 #include "xil_mmu.h"
+#include "xil_printf.h"
 ${driverIncludes.join('\n')}
 
 #define DMA_BASE_ADDR              ${dmaBase}U
@@ -2074,6 +2080,7 @@ ${fftNode || !plFftNode ? '    static float work_buf[FFT_SIZE];\n' : ''}    (voi
     vPortEnableInterrupt(XPS_FPGA0_INT_ID);
 #endif
 
+    TickType_t xLastHbTick = xTaskGetTickCount();
     while (1) {
 ${plPollLines.join('\n')}
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(50));
@@ -2086,6 +2093,14 @@ ${plPollLines.join('\n')}
             : `memcpy(work_buf, (const void *)(uintptr_t)CMA_MEM_BASE, (DMA_BUF_BYTES < sizeof(work_buf)) ? DMA_BUF_BYTES : sizeof(work_buf));`
         }
 ${psStepLines.join('\n')}
+        if ((xTaskGetTickCount() - xLastHbTick) >= pdMS_TO_TICKS(2000)) {
+            xLastHbTick = xTaskGetTickCount();
+            const volatile uint32_t *cmaPreview = (const volatile uint32_t *)(uintptr_t)CMA_MEM_BASE;
+            xil_printf("[HB] alive irq=%lu cma[0]=0x%08lx cma[1]=0x%08lx\\r\\n",
+                       (unsigned long)ulIrqCount,
+                       (unsigned long)cmaPreview[0],
+                       (unsigned long)cmaPreview[1]);
+        }
     }
 }
 
@@ -2101,8 +2116,15 @@ ${psInitLines.join('\n')}
 }
 
 int main(void) {
+    xil_printf("\\r\\n========================================\\r\\n");
+    xil_printf("[BOOT] ${sanitizeId(project.name)} (EBAZ4205 XC7Z010 FreeRTOS)\\r\\n");
+    xil_printf("[UART] PS7 UART1 MIO24=TX, MIO25=RX @ 115200 8N1\\r\\n");
+    xil_printf("[CFG ] PL_CLK=%d MHz | FFT=%d | CMA=0x%08lx (%u B)\\r\\n",
+               PL_CLOCK_MHZ, FFT_SIZE, (unsigned long)CMA_MEM_BASE, (unsigned)DMA_BUF_BYTES);
+    xil_printf("========================================\\r\\n");
     vSetupHardware();
     xTaskCreate(vZynqFlow_WorkerTask, "${sanitizeId(project.name)}_Task", 2048, NULL, 3, &xMainWorkerHandle);
+    xil_printf("[BOOT] Starting FreeRTOS scheduler...\\r\\n");
     vTaskStartScheduler();
     for (;;);
 }
