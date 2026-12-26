@@ -42,6 +42,7 @@ interface StudioShellProps {
   onDeployRun?: () => void;
   isBuildRunning?: boolean;
   hasBitstream?: boolean;
+  hasSdkElf?: boolean;
   activeBuildStage?: 'vivado' | 'vitis' | 'jtag_pl' | 'jtag_all' | null;
   deviceConnected?: boolean;
   rightActionsExtra?: ReactNode;
@@ -67,6 +68,7 @@ export default function StudioShell({
   onDeployRun,
   isBuildRunning = false,
   hasBitstream = true,
+  hasSdkElf = true,
   activeBuildStage = null,
   deviceConnected = false,
   rightActionsExtra,
@@ -141,7 +143,7 @@ export default function StudioShell({
         <div className="flex items-center gap-3 min-w-0">
           <button
             type="button"
-            onClick={() => navigate('/')}
+            onClick={() => navigate('/projects')}
             className="flex items-center gap-2 text-left hover:opacity-85 shrink-0"
             title="Projects Dashboard"
           >
@@ -201,7 +203,7 @@ export default function StudioShell({
                         type="button"
                         onClick={() => {
                           onCloseProjectMenu();
-                          navigate('/');
+                          navigate('/projects');
                         }}
                         className="w-full text-left px-3 py-1.5 text-[12px] text-[#494107] hover:bg-[#FAF5D4] font-semibold"
                       >
@@ -300,12 +302,18 @@ export default function StudioShell({
             <div ref={deployMenuRef} className="relative inline-flex items-stretch shrink-0">
               <button
                 type="button"
-                disabled={isBuildRunning}
+                disabled={isBuildRunning || !hasBitstream || !hasSdkElf}
                 onClick={() => {
                   setDeployMenuOpen(false);
                   onDeployRun?.();
                 }}
-                title="Deploy PL Bitstream + ps7_init + FreeRTOS ELF via Vitis XSCT JTAG"
+                title={
+                  !hasBitstream
+                    ? 'Generate the Vivado bitstream (or upload .bit/.hwh) and build the C/C++ SDK first'
+                    : !hasSdkElf
+                    ? 'Run "Build (C/C++ SDK)" first so ebaz_freertos.elf is ready before Deploy & Run'
+                    : 'Deploy PL Bitstream + ps7_init + FreeRTOS ELF via Vitis XSCT JTAG'
+                }
                 className="inline-flex items-center gap-1.5 h-[28px] pl-2.5 pr-2 rounded-l text-[12px] font-semibold transition-colors whitespace-nowrap"
                 style={{
                   backgroundColor: '#1F1B06',
@@ -314,14 +322,17 @@ export default function StudioShell({
                   cursor:
                     activeBuildStage === 'jtag_all' || activeBuildStage === 'jtag_pl'
                       ? 'wait'
-                      : isBuildRunning
+                      : isBuildRunning || !hasBitstream || !hasSdkElf
                       ? 'not-allowed'
                       : 'pointer',
                   opacity:
-                    isBuildRunning &&
-                    activeBuildStage !== 'jtag_all' &&
-                    activeBuildStage !== 'jtag_pl'
-                      ? 0.55
+                    (isBuildRunning &&
+                      activeBuildStage !== 'jtag_all' &&
+                      activeBuildStage !== 'jtag_pl') ||
+                    ((!hasBitstream || !hasSdkElf) &&
+                      activeBuildStage !== 'jtag_all' &&
+                      activeBuildStage !== 'jtag_pl')
+                      ? 0.45
                       : 1,
                 }}
               >
@@ -371,11 +382,21 @@ export default function StudioShell({
                     <button
                       type="button"
                       role="menuitem"
+                      disabled={!hasBitstream}
+                      title={
+                        !hasBitstream
+                          ? 'Generate the Vivado bitstream (or upload a .bit file) first'
+                          : 'Program PL bitstream (.bit) only via Vivado Hardware Manager JTAG'
+                      }
                       onClick={() => {
                         setDeployMenuOpen(false);
                         onFlashTarget();
                       }}
-                      className="w-full px-3 py-1.5 text-left hover:bg-[#FAF5D4]/70 flex items-start gap-2.5 transition-colors"
+                      className={`w-full px-3 py-1.5 text-left flex items-start gap-2.5 transition-colors ${
+                        hasBitstream
+                          ? 'hover:bg-[#FAF5D4]/70 cursor-pointer'
+                          : 'opacity-45 cursor-not-allowed'
+                      }`}
                     >
                       <Flash16Regular className="w-4 h-4 text-[#494107] mt-0.5 shrink-0" />
                       <div className="min-w-0">
@@ -383,7 +404,9 @@ export default function StudioShell({
                           Program PL
                         </div>
                         <div className="text-[10.5px] text-slate-500 leading-tight mt-0.5">
-                          Flash bitstream (.bit) only
+                          {hasBitstream
+                            ? 'Flash bitstream (.bit) only'
+                            : 'Requires bitstream (.bit) first'}
                         </div>
                       </div>
                     </button>

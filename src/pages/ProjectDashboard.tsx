@@ -63,7 +63,7 @@ export default function ProjectDashboard() {
   const [isNewOpen, setIsNewOpen] = useState(false);
   const [newName, setNewName] = useState('');
   const [newDesc, setNewDesc] = useState('');
-  const [newTemplate, setNewTemplate] = useState<string>('adc_fft');
+  const [newTemplate, setNewTemplate] = useState<string>('axi_gpio_led_blink');
   const [newSshHost, setNewSshHost] = useState('192.168.1.100');
   const [newUartPort, setNewUartPort] = useState('/dev/ttyUSB0');
   const [creating, setCreating] = useState(false);

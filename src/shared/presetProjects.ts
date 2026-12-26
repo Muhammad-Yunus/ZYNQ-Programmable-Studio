@@ -438,22 +438,68 @@ export const PRESET_PROJECTS: PresetProjectSpec[] = [
   definePreset({
     key: 'pl_spectrum_analyzer',
     name: 'pl_spectrum_analyzer',
-    title: '11. Hardware Pipelined FFT + CORDIC Magnitude',
+    title: '11. Hardware Pipelined FFT + CORDIC Magnitude (TCP)',
     description:
-      'Full PL spectral pipeline: 12-bit AD9226 ADC -> DSP48 complex multiplier -> Xilinx Pipelined FFT v9.1 -> CORDIC magnitude -> AXI DMA -> lwIP WebSocket.',
+      'Real AD9226 (50 MSPS, safe <=65 MSPS) PL spectrum analyzer: AD9226 12-bit ADC -> DSP48 complex multiplier -> Xilinx Pipelined FFT v9.1 (1024-pt) -> CORDIC magnitude -> AXI DMA S2MM -> DDR3 CMA -> FreeRTOS lwIP TCP server (Static IP / DHCP, port 5001) via EBAZ4205 IP101GA EMIO Ethernet.',
     status: 'bitstream_ready',
-    clockFreqMhz: 100,
+    clockFreqMhz: 50,
     sshHost: '192.168.1.110',
     uartPort: '/dev/ttyUSB0',
     nodes: [
-      makeNode('p11_clk', 'clock_gen', 32, 128),
-      makeNode('p11_adc', 'adc_capture', 160, 224),
-      makeNode('p11_cmpy', 'complex_mult', 352, 128),
-      makeNode('p11_fft', 'fft_pl_ip', 352, 288),
-      makeNode('p11_cordic', 'cordic_ip', 544, 288),
-      makeNode('p11_dma', 'dma_controller', 544, 96),
-      makeNode('p11_cma', 'memory_cma', 720, 96),
-      makeNode('p11_lwip', 'ps_lwip', 720, 272),
+      makeNode('p11_clk', 'clock_gen', 32, 128, {
+        subtitle: 'Pin N18 - 50 MHz',
+        config: { clockFreqMhz: 50, pinAssignment: 'N18', ioStandard: 'LVCMOS33' },
+      }),
+      makeNode('p11_adc', 'adc_capture', 160, 224, {
+        subtitle: 'AD9226 12-bit (50 MSPS)\nDATA1 (14 pins)',
+        config: {
+          baseAddress: '0x43C20000',
+          sampleRateMsps: 50,
+          pinAssignment: 'DATA1 (D0..D11, CLK, OTR)',
+          ioStandard: 'LVCMOS33',
+          clockFreqMhz: 50,
+        },
+      }),
+      makeNode('p11_cmpy', 'complex_mult', 352, 128, {
+        config: { clockFreqMhz: 50 },
+      }),
+      makeNode('p11_fft', 'fft_pl_ip', 352, 288, {
+        subtitle: 'xfft:9.1 · 1024-pt\nPipelined Streaming',
+        config: { fftSize: 1024, clockFreqMhz: 50 },
+      }),
+      makeNode('p11_cordic', 'cordic_ip', 544, 288, {
+        config: { clockFreqMhz: 50 },
+      }),
+      makeNode('p11_dma', 'dma_controller', 544, 96, {
+        subtitle: 'S2MM FFT Frame\nBase: 0x40400000',
+        config: {
+          baseAddress: '0x40400000',
+          dmaHeap: 'FreeRTOS CMA (0x08000000)',
+          bufferSize: '4096',
+          burstLength: 16,
+          clockFreqMhz: 50,
+        },
+      }),
+      makeNode('p11_cma', 'memory_cma', 720, 96, {
+        subtitle: 'FFT Mag Shared Pool\n0x08000000 (4 KB)',
+        config: {
+          baseAddress: '0x08000000',
+          bufferSize: '4096',
+        },
+      }),
+      makeNode('p11_lwip', 'ps_lwip', 720, 272, {
+        subtitle: 'TCP :5001\n192.168.1.110',
+        config: {
+          interfaceMode: 'ENET0 EMIO',
+          bufferSize: '32768',
+          ipMode: 'static',
+          staticIp: '192.168.1.110',
+          netmask: '255.255.255.0',
+          gateway: '192.168.1.1',
+          tcpPort: 5001,
+        },
+      }),
+      makeNode('p11_gmii', 'emio_gmii', 928, 272),
     ],
     edges: [
       edge('e11_1', 'p11_clk', 'clk0', 'p11_adc', 'clk', 'clock'),
@@ -463,6 +509,7 @@ export const PRESET_PROJECTS: PresetProjectSpec[] = [
       edge('e11_5', 'p11_cordic', 'm_axis', 'p11_dma', 's_axis_s2mm', 'axi_stream'),
       edge('e11_6', 'p11_dma', 'm_axi_s2mm', 'p11_cma', 's_axi_hp0', 'axi_mm'),
       edge('e11_7', 'p11_cma', 'dma_out', 'p11_lwip', 'net_in', 'axi_mm'),
+      edge('e11_8', 'p11_lwip', 'net_tx', 'p11_gmii', 'ps_gmii', 'axi_mm'),
     ],
   }),
 

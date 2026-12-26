@@ -46,7 +46,8 @@ function buildAxiLiteRtlDriver(
   extraMethodsSource: string,
   defaultCfg0Expr: string,
   defaultCfg1Expr: string,
-  summary: string
+  summary: string,
+  defaultCtrlExpr = '0x00000001U'
 ): GeneratedBlockDriver {
   const upper = inst.toUpperCase();
   const baseAddr = node.config?.baseAddress || '0x43C00000';
@@ -106,7 +107,7 @@ int ${inst}_Init(${inst}_Drv_t *Inst, uintptr_t BaseAddr) {
     Inst->LastStatus = 0U;
     Xil_Out32(Inst->BaseAddr + ${upper}_REG_CFG0_OFFSET, ${defaultCfg0Expr});
     Xil_Out32(Inst->BaseAddr + ${upper}_REG_CFG1_OFFSET, ${defaultCfg1Expr});
-    Xil_Out32(Inst->BaseAddr + ${upper}_REG_CTRL_OFFSET, 0x00000001U);
+    Xil_Out32(Inst->BaseAddr + ${upper}_REG_CTRL_OFFSET, ${defaultCtrlExpr});
     return 0;
 }
 
@@ -140,7 +141,22 @@ ${extraMethodsSource}`;
   };
 }
 
-export function generateBlockDriver(node: SchematicNode, overrideGpioBaseAddr?: string): GeneratedBlockDriver {
+export interface DriverGenContext {
+  gpioBaseAddr?: string;
+  fftSize?: number;
+  hasPlFft?: boolean;
+  cmaBaseAddr?: string;
+  sampleRateHz?: number;
+}
+
+export function generateBlockDriver(
+  node: SchematicNode,
+  overrideGpioBaseAddr?: string | DriverGenContext
+): GeneratedBlockDriver {
+  const ctx: DriverGenContext =
+    typeof overrideGpioBaseAddr === 'string'
+      ? { gpioBaseAddr: overrideGpioBaseAddr }
+      : overrideGpioBaseAddr || {};
   const inst = sanitizeId(node.instanceName || node.label);
   const upper = inst.toUpperCase();
   const slug = inst.toLowerCase();
@@ -213,7 +229,7 @@ void ${inst}_Step(void) {
         break;
 
       case 'ps_gpio_blink': {
-        const gpioBase = overrideGpioBaseAddr || node.config?.baseAddress || '0x41200000';
+        const gpioBase = ctx.gpioBaseAddr || node.config?.baseAddress || '0x41200000';
         summary = 'FreeRTOS Task wrapping Xilinx XGpio PL LED Blink Driver (W13 Green / W14 Red)';
         body = `#include "${hFile}"
 #include "FreeRTOS.h"
@@ -515,42 +531,223 @@ void ${inst}_Step(void) {
 `;
         break;
 
-      case 'ps_lwip':
-        summary = 'ENET0 EMIO IP101GA PHY MDIO Link Monitor & Telemetry Driver';
+      case 'ps_lwip': {
+        const parseIpv4 = (raw: unknown, fb: [number, number, number, number]): [number, number, number, number] => {
+          if (typeof raw !== 'string') return fb;
+          const parts = raw.trim().split('.').map((p) => Number(p));
+          if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return fb;
+          return [parts[0], parts[1], parts[2], parts[3]];
+        };
+        const ipMode = String(node.config?.ipMode || 'static') === 'dhcp' ? 'dhcp' : 'static';
+        const staticIp = parseIpv4(node.config?.staticIp, [192, 168, 1, 110]);
+        const netmask = parseIpv4(node.config?.netmask, [255, 255, 255, 0]);
+        const gateway = parseIpv4(node.config?.gateway, [192, 168, 1, 1]);
+        const rawPort = Number(node.config?.tcpPort ?? 5001);
+        const tcpPort = Number.isFinite(rawPort) ? Math.max(1, Math.min(65535, Math.round(rawPort))) : 5001;
+        const cmaBase = extractHexAddr(ctx.cmaBaseAddr, '0x08000000');
+        const fftBins = [256, 512, 1024, 2048, 4096, 8192].reduce((a, b) =>
+          Math.abs(b - Number(ctx.fftSize || 1024)) < Math.abs(a - Number(ctx.fftSize || 1024)) ? b : a
+        );
+        const sampleRateHz = Math.round(Number(ctx.sampleRateHz || 50000000));
+        const hasPlFftFlag = ctx.hasPlFft ? 1 : 0;
+
+        summary = `FreeRTOS lwIP TCP FFT Streaming Server (${ipMode === 'dhcp' ? 'DHCP->' : ''}${staticIp.join('.')}:${tcpPort})`;
         body = `#include "${hFile}"
-#include "xparameters.h"
+#include <string.h>
+#include "FreeRTOS.h"
+#include "task.h"
+#include "xil_cache.h"
 #include "xil_printf.h"
-#include "xemacps.h"
+#include "xparameters.h"
+#include "netif/xadapter.h"
+#include "lwip/init.h"
+#include "lwip/inet.h"
+#include "lwip/ip_addr.h"
+#include "lwip/netif.h"
+#include "lwip/sockets.h"
+#include "lwip/sys.h"
+#if LWIP_DHCP
+#include "lwip/dhcp.h"
+#endif
 
-static XEmacPs xEmacInst;
-static uint8_t ucEmacReady = 0U;
+#if defined(XPAR_XEMACPS_0_BASEADDR)
+#define ${upper}_EMAC_BASEADDR XPAR_XEMACPS_0_BASEADDR
+#elif defined(XPAR_PS7_ETHERNET_0_BASEADDR)
+#define ${upper}_EMAC_BASEADDR XPAR_PS7_ETHERNET_0_BASEADDR
+#else
+#define ${upper}_EMAC_BASEADDR 0xE000B000U
+#endif
 
-int ${inst}_Init(void) {
-#ifdef XPAR_XEMACPS_0_DEVICE_ID
-    XEmacPs_Config *cfg = XEmacPs_LookupConfig(XPAR_XEMACPS_0_DEVICE_ID);
-    if (cfg && XEmacPs_CfgInitialize(&xEmacInst, cfg, cfg->BaseAddress) == XST_SUCCESS) {
-        uint16_t phyId1 = 0U;
-        XEmacPs_PhyRead(&xEmacInst, 0U, 2U, &phyId1);
-        xil_printf("[${inst}] ENET0 EMIO IP101GA PHY ID=0x%04x ready\\r\\n", (unsigned)phyId1);
-        ucEmacReady = 1U;
-        return 0;
+#define ${upper}_USE_DHCP      ${ipMode === 'dhcp' ? 1 : 0}
+#define ${upper}_TCP_PORT      ${tcpPort}
+#define ${upper}_FFT_BINS      ${fftBins}U
+#define ${upper}_SAMPLE_RATE   ${sampleRateHz}U
+#define ${upper}_HAS_PL_FFT    ${hasPlFftFlag}U
+#define ${upper}_CMA_BASEADDR  ${cmaBase}U
+#define ${upper}_FRAME_MS      33U /* ~30 FFT frames/sec max */
+#define ${upper}_MAGIC_ZFFT    0x5446465AU /* ASCII "ZFFT" little-endian */
+
+typedef struct __attribute__((packed)) {
+    uint32_t magic;       /* 0x5446465A ("ZFFT") */
+    uint32_t seq;         /* Incrementing frame sequence number */
+    uint32_t sample_rate; /* ADC sample rate in Hz */
+    uint16_t fft_bins;    /* Number of uint16 magnitude bins following header */
+    uint16_t flags;       /* bit0: 1 = PL xfft:9.1 + CORDIC mag, 0 = PS/raw */
+} ZfftFrameHeader_t;
+
+static struct netif xServerNetif;
+static uint8_t ucNetStarted = 0U;
+static uint16_t usMagBuf[${upper}_FFT_BINS];
+
+static void vPrintIp(const char *label, const ip4_addr_t *ip) {
+    xil_printf("  %-8s %u.%u.%u.%u\\r\\n", label,
+               ip4_addr1(ip), ip4_addr2(ip), ip4_addr3(ip), ip4_addr4(ip));
+}
+
+static int iSendAll(int sock, const void *buf, size_t len) {
+    const uint8_t *p = (const uint8_t *)buf;
+    size_t sent = 0U;
+    while (sent < len) {
+        int n = lwip_send(sock, p + sent, len - sent, 0);
+        if (n <= 0) return -1;
+        sent += (size_t)n;
+    }
+    return 0;
+}
+
+static void v${inst}_TcpServerTask(void *pvParameters) {
+    (void)pvParameters;
+    int listenSock = lwip_socket(AF_INET, SOCK_STREAM, 0);
+    if (listenSock < 0) {
+        xil_printf("[${inst}] ERROR: lwip_socket() failed\\r\\n");
+        vTaskDelete(NULL);
+        return;
+    }
+
+    int opt = 1;
+    lwip_setsockopt(listenSock, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(${upper}_TCP_PORT);
+    addr.sin_addr.s_addr = INADDR_ANY;
+
+    if (lwip_bind(listenSock, (struct sockaddr *)&addr, sizeof(addr)) < 0 ||
+        lwip_listen(listenSock, 1) < 0) {
+        xil_printf("[${inst}] ERROR: bind/listen on port %d failed\\r\\n", ${upper}_TCP_PORT);
+        lwip_close(listenSock);
+        vTaskDelete(NULL);
+        return;
+    }
+
+    xil_printf("[${inst}] TCP FFT server listening on port %d (ZFFT, %u bins, %s)\\r\\n",
+               ${upper}_TCP_PORT, (unsigned)${upper}_FFT_BINS,
+               ${upper}_HAS_PL_FFT ? "PL xfft+CORDIC" : "CMA");
+
+    uint32_t seq = 0U;
+    for (;;) {
+        struct sockaddr_in cliAddr;
+        socklen_t cliLen = sizeof(cliAddr);
+        int cliSock = lwip_accept(listenSock, (struct sockaddr *)&cliAddr, &cliLen);
+        if (cliSock < 0) {
+            vTaskDelay(pdMS_TO_TICKS(100));
+            continue;
+        }
+        xil_printf("[${inst}] Client connected: %s:%u\\r\\n",
+                   inet_ntoa(cliAddr.sin_addr), (unsigned)ntohs(cliAddr.sin_port));
+
+        for (;;) {
+            /* Refresh DDR3 CMA cache line written by AXI DMA S2MM */
+            Xil_DCacheInvalidateRange(${upper}_CMA_BASEADDR, ${upper}_FFT_BINS * sizeof(uint32_t));
+            const volatile uint32_t *cmaWords = (const volatile uint32_t *)(uintptr_t)${upper}_CMA_BASEADDR;
+
+            /* Extract 16-bit magnitude bin from CORDIC {phase[31:16], mag[15:0]} */
+            for (uint32_t i = 0U; i < ${upper}_FFT_BINS; i++) {
+                usMagBuf[i] = (uint16_t)(cmaWords[i] & 0xFFFFU);
+            }
+
+            ZfftFrameHeader_t hdr;
+            hdr.magic       = ${upper}_MAGIC_ZFFT;
+            hdr.seq         = seq++;
+            hdr.sample_rate = ${upper}_SAMPLE_RATE;
+            hdr.fft_bins    = (uint16_t)${upper}_FFT_BINS;
+            hdr.flags       = (uint16_t)${upper}_HAS_PL_FFT;
+
+            if (iSendAll(cliSock, &hdr, sizeof(hdr)) < 0 ||
+                iSendAll(cliSock, usMagBuf, sizeof(usMagBuf)) < 0) {
+                xil_printf("[${inst}] Client disconnected\\r\\n");
+                break;
+            }
+            vTaskDelay(pdMS_TO_TICKS(${upper}_FRAME_MS));
+        }
+        lwip_close(cliSock);
+    }
+}
+
+static void v${inst}_NetworkThread(void *pvParameters) {
+    (void)pvParameters;
+    unsigned char macAddr[6] = { 0x00, 0x0A, 0x35, 0x42, 0x05, 0x10 };
+    ip4_addr_t ipaddr, nm, gw;
+
+    IP4_ADDR(&ipaddr, ${staticIp[0]}, ${staticIp[1]}, ${staticIp[2]}, ${staticIp[3]});
+    IP4_ADDR(&nm,     ${netmask[0]}, ${netmask[1]}, ${netmask[2]}, ${netmask[3]});
+    IP4_ADDR(&gw,     ${gateway[0]}, ${gateway[1]}, ${gateway[2]}, ${gateway[3]});
+
+    lwip_init();
+#if ${upper}_USE_DHCP && LWIP_DHCP
+    ip4_addr_t zeroIp;
+    IP4_ADDR(&zeroIp, 0, 0, 0, 0);
+    if (!xemac_add(&xServerNetif, &zeroIp, &zeroIp, &zeroIp, macAddr, (UINTPTR)${upper}_EMAC_BASEADDR)) {
+#else
+    if (!xemac_add(&xServerNetif, &ipaddr, &nm, &gw, macAddr, (UINTPTR)${upper}_EMAC_BASEADDR)) {
+#endif
+        xil_printf("[${inst}] ERROR: xemac_add() failed for ENET0 EMIO\\r\\n");
+        vTaskDelete(NULL);
+        return;
+    }
+
+    netif_set_default(&xServerNetif);
+    netif_set_up(&xServerNetif);
+
+    sys_thread_new("xemacif_input", (void (*)(void *))xemacif_input_thread,
+                   &xServerNetif, 1024, DEFAULT_THREAD_PRIO);
+
+#if ${upper}_USE_DHCP && LWIP_DHCP
+    xil_printf("[${inst}] Starting DHCP client (10s timeout)...\\r\\n");
+    dhcp_start(&xServerNetif);
+    for (int t = 0; t < 40 && xServerNetif.ip_addr.addr == 0; t++) {
+        vTaskDelay(pdMS_TO_TICKS(250));
+    }
+    if (xServerNetif.ip_addr.addr == 0) {
+        xil_printf("[${inst}] DHCP timeout — falling back to Static IP\\r\\n");
+        dhcp_stop(&xServerNetif);
+        netif_set_addr(&xServerNetif, &ipaddr, &nm, &gw);
     }
 #endif
-    xil_printf("[${inst}] FreeRTOS Network Stack initialized\\r\\n");
+
+    xil_printf("[${inst}] EBAZ4205 ENET0 EMIO (IP101GA) network ready:\\r\\n");
+    vPrintIp("IP:",      netif_ip4_addr(&xServerNetif));
+    vPrintIp("Netmask:", netif_ip4_netmask(&xServerNetif));
+    vPrintIp("Gateway:", netif_ip4_gw(&xServerNetif));
+
+    sys_thread_new("${inst}_TcpSrv", v${inst}_TcpServerTask, NULL, 2048, DEFAULT_THREAD_PRIO);
+    vTaskDelete(NULL);
+}
+
+int ${inst}_Init(void) {
+    if (ucNetStarted) return 0;
+    ucNetStarted = 1U;
+    xTaskCreate(v${inst}_NetworkThread, "${inst}_NetInit", 1024, NULL, 3, NULL);
     return 0;
 }
 
 void ${inst}_Step(void) {
-    static uint32_t tickDiv = 0U;
-    if ((++tickDiv % 40U) == 0U && ucEmacReady) {
-        uint16_t bmsr = 0U;
-        XEmacPs_PhyRead(&xEmacInst, 0U, 1U, &bmsr);
-        xil_printf("[ENET0] IP101GA link=%s (BMSR=0x%04x)\\r\\n",
-                   (bmsr & 0x0004U) ? "UP" : "DOWN", (unsigned)bmsr);
-    }
+    /* Autonomous TCP FFT streaming runs inside v${inst}_TcpServerTask. */
 }
 `;
         break;
+      }
 
       case 'telemetry_sink':
         summary = 'FreeRTOS UART1 (MIO24/25) Real-Time Telemetry Reporter';
@@ -800,7 +997,8 @@ uint32_t ${inst}_ReadStatus(${inst}_Drv_t *Inst) {
           pollCall: `${inst}_ReadStatus(&x${inst});`,
         };
 
-      case 'adc_capture':
+      case 'adc_capture': {
+        const frameLastIdx = Math.max(255, Number(ctx.fftSize || 1024) - 1);
         return buildAxiLiteRtlDriver(
           inst,
           node,
@@ -808,10 +1006,12 @@ uint32_t ${inst}_ReadStatus(${inst}_Drv_t *Inst) {
           'Reserved',
           `uint8_t  ${inst}_HasOverflow(${inst}_Drv_t *Inst);\nvoid     ${inst}_ClearOverflow(${inst}_Drv_t *Inst);\nuint32_t ${inst}_GetSampleCount(${inst}_Drv_t *Inst);\n`,
           `\nuint8_t ${inst}_HasOverflow(${inst}_Drv_t *Inst) {\n    return (uint8_t)((${inst}_ReadStatus(Inst) >> 31) & 0x1U);\n}\nvoid ${inst}_ClearOverflow(${inst}_Drv_t *Inst) {\n    if (!Inst || !Inst->BaseAddr) return;\n    uint32_t ctrl = Xil_In32(Inst->BaseAddr + ${upper}_REG_CTRL_OFFSET);\n    Xil_Out32(Inst->BaseAddr + ${upper}_REG_CTRL_OFFSET, ctrl | 0x08U);\n    Xil_Out32(Inst->BaseAddr + ${upper}_REG_CTRL_OFFSET, ctrl & ~0x08U);\n}\nuint32_t ${inst}_GetSampleCount(${inst}_Drv_t *Inst) {\n    return ${inst}_ReadStatus(Inst) & 0x7FFFFFFFU;\n}\n`,
-          '1023U',
+          `${frameLastIdx}U`,
           '0U',
-          'AXI4-Lite AD9226 12-bit Parallel ADC Driver (OTR Overflow Flag + Sample Telemetry)'
+          'AXI4-Lite AD9226 12-bit Parallel ADC Driver (Offset-Binary + OTR + Frame Sync)',
+          '0x00000005U' /* bit0: enable, bit2: AD9226 offset-binary MSB invert */
         );
+      }
 
       case 'tdm_audio':
         return buildAxiLiteRtlDriver(
@@ -881,7 +1081,9 @@ int ${inst}_Init(${inst}_Drv_t *Inst, uintptr_t CmaDstAddr, uint32_t Bytes) {
     Inst->TransferBytes = Bytes ? Bytes : 65536U;
     Inst->Ready         = 0U;
     XAxiDma_Config *cfg = NULL;
-#ifdef XPAR_${upper}_DEVICE_ID
+#if defined(SDT)
+    cfg = XAxiDma_LookupConfig((UINTPTR)XPAR_${upper}_BASEADDR);
+#elif defined(XPAR_${upper}_DEVICE_ID)
     cfg = XAxiDma_LookupConfig(XPAR_${upper}_DEVICE_ID);
 #elif defined(XPAR_AXIDMA_0_DEVICE_ID)
     cfg = XAxiDma_LookupConfig(XPAR_AXIDMA_0_DEVICE_ID);
@@ -1176,12 +1378,23 @@ export function generateDriverAndBundleCollection(
   const seenFiles = new Set<string>();
   const hasPsGpioBlink = nodes.some((n) => n.type === 'ps_gpio_blink');
   const firstGpioBaseAddr = nodes.find((n) => n.type === 'gpio_pin')?.config?.baseAddress;
+  const plFftNode = nodes.find((n) => n.type === 'fft_pl_ip');
+  const psFftNode = nodes.find((n) => n.type === 'fft_dsp');
+  const memNode = nodes.find((n) => n.type === 'memory_cma' || n.type === 'ps_framebuf');
+  const clkNode = nodes.find((n) => n.type === 'clock_gen');
+  const drvCtx: DriverGenContext = {
+    gpioBaseAddr: firstGpioBaseAddr,
+    fftSize: Number(plFftNode?.config?.fftSize || psFftNode?.config?.fftSize || 1024),
+    hasPlFft: Boolean(plFftNode),
+    cmaBaseAddr: extractHexAddr(memNode?.config?.baseAddress || psFftNode?.config?.dmaHeap, '0x08000000'),
+    sampleRateHz: Math.round((Number(clkNode?.config?.clockFreqMhz ?? _project.clockFreqMhz) || 50) * 1_000_000),
+  };
 
   for (const node of nodes) {
     const inst = sanitizeId(node.instanceName || node.label);
     const domain = getNodeDomain(node);
     const hw = getHardwareViewForNode(node);
-    const drv = generateBlockDriver(node, firstGpioBaseAddr);
+    const drv = generateBlockDriver(node, drvCtx);
 
     blockBundles.push({
       nodeId: node.id,

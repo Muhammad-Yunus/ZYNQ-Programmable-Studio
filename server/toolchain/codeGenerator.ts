@@ -1914,12 +1914,13 @@ export function generateFreeRtosC(
   const vdmaNode = plNodes.find((n) => n.type === 'axi_vdma');
   const bufNode = psNodes.find((n) => n.type === 'memory_cma' || n.type === 'ps_framebuf');
   const fftNode = psNodes.find((n) => n.type === 'fft_dsp');
+  const plFftNode = plNodes.find((n) => n.type === 'fft_pl_ip');
   const firNode = plNodes.find((n) => n.type === 'fir_filter');
   const clkNode = nodes.find((n) => n.type === 'clock_gen');
 
   const dmaBase = dmaNode?.config?.baseAddress || vdmaNode?.config?.baseAddress || '0x40400000';
   const cmaBase = extractSafeCmaHex(bufNode?.config?.baseAddress || fftNode?.config?.dmaHeap, '0x08000000');
-  const rawFftSize = Number(fftNode?.config?.fftSize || 1024);
+  const rawFftSize = Number(plFftNode?.config?.fftSize || fftNode?.config?.fftSize || 1024);
   const fftSize = [256, 512, 1024, 2048, 4096, 8192].reduce((a, b) =>
     Math.abs(b - rawFftSize) < Math.abs(a - rawFftSize) ? b : a
   );
@@ -2066,6 +2067,8 @@ ${plPollLines.join('\n')}
         ${
           fftNode
             ? `vRadix2ComplexFftMag((const int16_t *)(uintptr_t)CMA_MEM_BASE, work_buf, FFT_SIZE);`
+            : plFftNode
+            ? `/* PL hardware xfft:9.1 + CORDIC writes FFT magnitude bins directly to CMA_MEM_BASE */`
             : `memcpy(work_buf, (const void *)(uintptr_t)CMA_MEM_BASE, (DMA_BUF_BYTES < sizeof(work_buf)) ? DMA_BUF_BYTES : sizeof(work_buf));`
         }
 ${psStepLines.join('\n')}
@@ -2124,7 +2127,7 @@ platform create -name "ebaz4205_hw" -hw $xsa_abs -proc ps7_cortexa9_0 -os freert
 platform active "ebaz4205_hw"
 
 domain active "freertos10_xilinx_domain"
-${hasEth ? 'if {[catch {bsp setlib -name lwip220}]} { catch {bsp setlib -name lwip211} }\ncatch { bsp config api_mode SOCKET_API }' : '# lwIP omitted (no Ethernet node in schematic)'}
+${hasEth ? 'if {[catch {bsp setlib -name lwip220}]} { catch {bsp setlib -name lwip211} }\ncatch { bsp config api_mode SOCKET_API }\ncatch { bsp config lwip_dhcp true }\ncatch { bsp config dhcp_does_arp_check false }' : '# lwIP omitted (no Ethernet node in schematic)'}
 ${hasSd ? 'catch { bsp setlib -name xilffs }' : '# xilffs omitted (no SD FatFs node in schematic)'}
 bsp config stdin "ps7_uart_1"
 bsp config stdout "ps7_uart_1"

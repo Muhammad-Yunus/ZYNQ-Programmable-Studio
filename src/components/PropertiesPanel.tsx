@@ -89,6 +89,11 @@ export default function PropertiesPanel({
       nextSubtitle = `${value}-tap`;
     } else if (key === 'fftSize' && node.type === 'fft_dsp') {
       nextSubtitle = `${value}-pt Complex FFT\nARM NEON SIMD`;
+    } else if (node.type === 'ps_lwip' && ['ipMode', 'staticIp', 'tcpPort'].includes(key)) {
+      const mode = String(nextConfig.ipMode || 'static');
+      const ip = String(nextConfig.staticIp || '192.168.1.110');
+      const port = Number(nextConfig.tcpPort || 5001);
+      nextSubtitle = mode === 'dhcp' ? `TCP :${port}\nDHCP (fb ${ip})` : `TCP :${port}\n${ip}`;
     }
 
     onUpdateNode({
@@ -360,28 +365,31 @@ export default function PropertiesPanel({
       </div>
 
       {subTab === 'config' && (
-        <div className="grid grid-cols-2 gap-2.5">
-          <Field label="Block Label" size="small">
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(165px,1fr))] gap-2.5">
+          <Field label="Block Label" size="small" className="min-w-0">
             <Input
               size="small"
+              style={{ minWidth: 0, width: '100%' }}
               value={node.label}
               onChange={(_, d) => onUpdateNode({ ...node, label: d.value })}
             />
           </Field>
 
-          <Field label="Instance Name" size="small">
+          <Field label="Instance Name" size="small" className="min-w-0">
             <Input
               size="small"
+              style={{ minWidth: 0, width: '100%' }}
               value={node.instanceName}
               onChange={(_, d) => onUpdateNode({ ...node, instanceName: d.value })}
             />
           </Field>
 
           {node.config.baseAddress !== undefined && (
-            <Field label="Base Address" size="small">
+            <Field label="Base Address" size="small" className="min-w-0">
               <Input
                 size="small"
                 className="font-mono"
+                style={{ minWidth: 0, width: '100%' }}
                 value={String(node.config.baseAddress)}
                 onChange={(_, d) => updateField('baseAddress', d.value)}
               />
@@ -389,10 +397,11 @@ export default function PropertiesPanel({
           )}
 
           {node.config.dmaHeap !== undefined && (
-            <Field label="DMA Heap / CMA Pool" size="small">
+            <Field label="DMA Heap / CMA Pool" size="small" className="min-w-0">
               <Input
                 size="small"
                 className="font-mono"
+                style={{ minWidth: 0, width: '100%' }}
                 value={String(node.config.dmaHeap)}
                 onChange={(_, d) => updateField('dmaHeap', d.value)}
               />
@@ -400,10 +409,11 @@ export default function PropertiesPanel({
           )}
 
           {node.config.bufferSize !== undefined && (
-            <Field label="Buffer Size (Bytes)" size="small">
+            <Field label="Buffer Size (Bytes)" size="small" className="min-w-0">
               <Input
                 size="small"
                 className="font-mono"
+                style={{ minWidth: 0, width: '100%' }}
                 value={String(node.config.bufferSize)}
                 onChange={(_, d) => updateField('bufferSize', d.value)}
               />
@@ -411,11 +421,12 @@ export default function PropertiesPanel({
           )}
 
           {node.config.burstLength !== undefined && (
-            <Field label="Burst Length" size="small">
+            <Field label="Burst Length" size="small" className="min-w-0">
               <Input
                 size="small"
                 type="number"
                 className="font-mono"
+                style={{ minWidth: 0, width: '100%' }}
                 value={String(node.config.burstLength)}
                 onChange={(_, d) => updateField('burstLength', Number(d.value) || 16)}
               />
@@ -423,11 +434,12 @@ export default function PropertiesPanel({
           )}
 
           {node.config.clockFreqMhz !== undefined && (
-            <Field label="Clock Frequency (MHz)" size="small">
+            <Field label="Clock Frequency (MHz)" size="small" className="min-w-0">
               <Input
                 size="small"
                 type="number"
                 className="font-mono"
+                style={{ minWidth: 0, width: '100%' }}
                 value={String(node.config.clockFreqMhz)}
                 onChange={(_, d) => updateField('clockFreqMhz', Number(d.value) || 50)}
               />
@@ -435,11 +447,12 @@ export default function PropertiesPanel({
           )}
 
           {node.config.taps !== undefined && (
-            <Field label="FIR Filter Taps" size="small">
+            <Field label="FIR Filter Taps" size="small" className="min-w-0">
               <Input
                 size="small"
                 type="number"
                 className="font-mono"
+                style={{ minWidth: 0, width: '100%' }}
                 value={String(node.config.taps)}
                 onChange={(_, d) => updateField('taps', Number(d.value) || 128)}
               />
@@ -447,9 +460,10 @@ export default function PropertiesPanel({
           )}
 
           {node.config.fftSize !== undefined && (
-            <Field label="FFT Points" size="small">
+            <Field label="FFT Points" size="small" className="min-w-0">
               <Dropdown
                 size="small"
+                style={{ minWidth: 0, width: '100%' }}
                 value={String(node.config.fftSize)}
                 selectedOptions={[String(node.config.fftSize)]}
                 onOptionSelect={(_, d) =>
@@ -464,10 +478,80 @@ export default function PropertiesPanel({
             </Field>
           )}
 
+          {node.type === 'ps_lwip' && (
+            <div className="col-span-full pt-2 mt-1 border-t border-slate-200 space-y-2 min-w-0">
+              <div className="flex items-center justify-between gap-2 min-w-0">
+                <div className="text-[11.5px] font-semibold text-slate-900 truncate">
+                  lwIP TCP Streaming Server (ENET0 EMIO)
+                </div>
+                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200 shrink-0">
+                  SOCKET_API
+                </span>
+              </div>
+              <div className="grid grid-cols-[repeat(auto-fit,minmax(165px,1fr))] gap-2">
+                <Field label="IP Mode" size="small" className="min-w-0">
+                  <Dropdown
+                    size="small"
+                    style={{ minWidth: 0, width: '100%' }}
+                    value={String(node.config.ipMode || 'static') === 'dhcp' ? 'DHCP (fallback Static)' : 'Static IP'}
+                    selectedOptions={[String(node.config.ipMode || 'static')]}
+                    onOptionSelect={(_, d) => d.optionValue && updateField('ipMode', d.optionValue)}
+                  >
+                    <Option value="static">Static IP</Option>
+                    <Option value="dhcp">DHCP (fallback Static)</Option>
+                  </Dropdown>
+                </Field>
+                <Field label="TCP Server Port" size="small" className="min-w-0">
+                  <Input
+                    size="small"
+                    type="number"
+                    className="font-mono"
+                    style={{ minWidth: 0, width: '100%' }}
+                    value={String(node.config.tcpPort ?? 5001)}
+                    onChange={(_, d) => {
+                      const n = Number(d.value);
+                      updateField('tcpPort', Number.isFinite(n) ? Math.max(1, Math.min(65535, Math.round(n))) : 5001);
+                    }}
+                  />
+                </Field>
+                <Field label="Static IP (EBAZ4205)" size="small" className="min-w-0">
+                  <Input
+                    size="small"
+                    className="font-mono"
+                    style={{ minWidth: 0, width: '100%' }}
+                    value={String(node.config.staticIp || '192.168.1.110')}
+                    onChange={(_, d) => updateField('staticIp', d.value.trim())}
+                  />
+                </Field>
+                <Field label="Netmask" size="small" className="min-w-0">
+                  <Input
+                    size="small"
+                    className="font-mono"
+                    style={{ minWidth: 0, width: '100%' }}
+                    value={String(node.config.netmask || '255.255.255.0')}
+                    onChange={(_, d) => updateField('netmask', d.value.trim())}
+                  />
+                </Field>
+                <Field label="Gateway" size="small" className="min-w-0">
+                  <Input
+                    size="small"
+                    className="font-mono"
+                    style={{ minWidth: 0, width: '100%' }}
+                    value={String(node.config.gateway || '192.168.1.1')}
+                    onChange={(_, d) => updateField('gateway', d.value.trim())}
+                  />
+                </Field>
+              </div>
+              <div className="text-[10.5px] font-mono text-slate-600 bg-slate-50 border border-slate-200 rounded px-2 py-1 break-words">
+                Frame: 16B header (magic=&quot;ZFFT&quot;, seq, Fs, bins, flags) + N &times; uint16 FFT magnitude
+              </div>
+            </div>
+          )}
+
           {/* Block Schematic Ports (Left = Inputs, Right = Outputs, Multiple Allowed) */}
-          <div className="col-span-2 pt-2 mt-1 border-t border-slate-200 space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <div>
+          <div className="col-span-full pt-2 mt-1 border-t border-slate-200 space-y-2 min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
                 <div className="text-[11.5px] font-semibold text-slate-900">
                   Block Ports (Left = In · Right = Out)
                 </div>
@@ -495,13 +579,13 @@ export default function PropertiesPanel({
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-[repeat(auto-fit,minmax(175px,1fr))] gap-2">
               {(['left', 'right'] as const).map((side) => {
                 const list = side === 'left' ? leftPorts : rightPorts;
                 return (
                   <div
                     key={side}
-                    className="border border-slate-200 rounded bg-[#F8F9FB] divide-y divide-slate-100"
+                    className="min-w-0 border border-slate-200 rounded bg-[#F8F9FB] divide-y divide-slate-100"
                   >
                     <div className="px-2 py-1 text-[10px] font-mono font-semibold uppercase text-slate-600 bg-slate-100/80">
                       {side === 'left' ? `Inputs (Left · ${list.length})` : `Outputs (Right · ${list.length})`}

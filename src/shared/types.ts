@@ -59,6 +59,11 @@ export interface SchematicNode {
     pinAssignment?: string;
     ioStandard?: string;
     interfaceMode?: string;
+    ipMode?: 'static' | 'dhcp';
+    staticIp?: string;
+    netmask?: string;
+    gateway?: string;
+    tcpPort?: number;
     [key: string]: string | number | boolean | undefined;
   };
   pins: PinPort[];

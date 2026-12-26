@@ -334,6 +334,11 @@ export default function StudioEditor() {
           })),
       ]);
       setProject(detail.project);
+      try {
+        window.localStorage.setItem('zynq_last_project_id', String(detail.project.id));
+      } catch {
+        // ignore storage errors
+      }
       setNodes(detail.nodes);
       setEdges(detail.edges);
       setPins(detail.pins);
@@ -970,7 +975,7 @@ export default function StudioEditor() {
     }
     setActiveRail(section);
     if (section === 'projects') {
-      navigate('/');
+      navigate('/projects');
       return;
     }
     if (section === 'pins') {
@@ -1038,6 +1043,15 @@ export default function StudioEditor() {
     project.status === 'deployed' ||
     builds.some((b) => b.stage === 'vivado_bitstream' && b.status === 'success');
 
+  const hasSdkElf =
+    builds.some((b) => b.stage === 'vitis_elf' && b.status === 'success') ||
+    builds.some(
+      (b) =>
+        b.stage === 'flash_target' &&
+        b.status === 'success' &&
+        (b.artifactPath || '').includes('ebaz_freertos.elf')
+    );
+
   return (
     <StudioShell
       allProjects={allProjects}
@@ -1057,6 +1071,7 @@ export default function StudioEditor() {
       onDeployRun={() => void handleFlash('jtag_all')}
       isBuildRunning={isBuildRunning}
       hasBitstream={hasBitstream}
+      hasSdkElf={hasSdkElf}
       activeBuildStage={activeBuildStage}
       deviceConnected={serialConnected}
       rightActionsExtra={
