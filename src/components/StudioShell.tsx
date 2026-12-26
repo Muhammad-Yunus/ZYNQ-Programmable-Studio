@@ -19,8 +19,7 @@ import {
   Settings20Regular,
   Wrench16Regular,
 } from '@fluentui/react-icons';
-import { api } from '../api/client';
-import type { ProjectRecord, SchematicNode, ToolchainStatusResponse } from '../shared/types';
+import type { ProjectRecord, SchematicNode } from '../shared/types';
 
 export type RailSection = 'projects' | 'graph' | 'pins' | 'serial' | 'telemetry' | 'settings';
 export type ViewMode = 'graph' | 'split' | 'code';
@@ -79,7 +78,6 @@ export default function StudioShell({
   children,
 }: StudioShellProps) {
   const navigate = useNavigate();
-  const [toolchainStatus, setToolchainStatus] = useState<ToolchainStatusResponse | null>(null);
   const [deployMenuOpen, setDeployMenuOpen] = useState(false);
   const deployMenuRef = useRef<HTMLDivElement>(null);
 
@@ -106,21 +104,6 @@ export default function StudioShell({
       document.removeEventListener('keydown', onKeyDown);
     };
   }, [deployMenuOpen]);
-
-  useEffect(() => {
-    let cancelled = false;
-    api
-      .getToolchainStatus()
-      .then((res) => {
-        if (!cancelled) setToolchainStatus(res);
-      })
-      .catch(() => {
-        // ignore footer probe failure
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   // Static CMA buffer total configured in schematic nodes (not a live board reading)
   const totalBufBytes = nodes.reduce((acc, n) => {
@@ -560,31 +543,6 @@ export default function StudioShell({
               <span>Probe: Xilinx hw_server JTAG • Serial: USB-UART</span>
             </>
           )}
-        </div>
-
-        <div className="hidden md:block text-slate-500 whitespace-nowrap">
-          {(() => {
-            const modeLabel = activeProject
-              ? activeProject.toolchainMode === 'real'
-                ? 'Mode: Real CLI'
-                : 'Mode: Mock Runner'
-              : 'EBAZ4205 Studio';
-            const viv = toolchainStatus?.tools.vivado;
-            const xsct = toolchainStatus?.tools.xsct;
-            const hwSrv = toolchainStatus?.tools.hwServer;
-            const hostSummary = !toolchainStatus
-              ? 'Probing local Xilinx CLI...'
-              : viv?.available || xsct?.available || hwSrv?.available
-              ? [
-                  viv?.available ? `Vivado ${viv.version || 'OK'}` : null,
-                  xsct?.available ? `XSCT ${xsct.version || 'OK'}` : null,
-                  hwSrv?.available ? 'hw_server' : null,
-                ]
-                  .filter(Boolean)
-                  .join(' + ')
-              : 'No Xilinx CLI on Host';
-            return `${modeLabel} • ${hostSummary} • FreeRTOS v10.4.3 • Orthogonal Interconnect Schematic`;
-          })()}
         </div>
       </footer>
     </div>
