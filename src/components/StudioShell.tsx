@@ -228,7 +228,7 @@ export default function StudioShell({
               }`}
             >
               <Flow16Regular className="w-4 h-4 shrink-0" />
-              <span>Node Graph</span>
+              <span>Node</span>
             </button>
             <button
               type="button"

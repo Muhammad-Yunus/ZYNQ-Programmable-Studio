@@ -968,6 +968,23 @@ export const BLOCK_LIBRARY: BlockLibraryItem[] = [
       { id: 'sd_out', label: 'sd', side: 'right', direction: 'out', signalType: 'gpio' },
     ],
   },
+  {
+    type: 'ps_gpio_blink',
+    title: 'PS AXI GPIO LED Blink Task',
+    group: 'Peripherals (I2C/SPI/GPIO/PWM)',
+    domain: 'ps',
+    vlnv: 'ps7:freertos:xgpio_blink',
+    defaultLabel: 'PS_GPIO_Blink',
+    defaultSubtitle: 'FreeRTOS XGpio Task\nW13/W14 Blink (500ms)',
+    category: 'io',
+    headerTone: 'blue',
+    iconKey: 'gpio',
+    defaultConfig: { baseAddress: '0x41200000', pinAssignment: 'W13, W14', ioStandard: 'LVCMOS33', clockFreqMhz: 50 },
+    defaultPins: [
+      { id: 'clk_in', label: 'clk', side: 'left', direction: 'in', signalType: 'clock' },
+      { id: 'axi_ctrl', label: 'axi_gpio', side: 'right', direction: 'out', signalType: 'control' },
+    ],
+  },
 
   // ================= 9. DMA, MEMORY & CUSTOM IP (6) =================
   {

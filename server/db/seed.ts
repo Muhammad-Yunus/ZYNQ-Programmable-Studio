@@ -337,7 +337,7 @@ export async function seedDatabaseIfEmpty() {
     }
   }
 
-  // Insert any missing preset projects out of the 20 presets
+  // Insert any missing preset projects from PRESET_PROJECTS
   const baseTimeMs = Date.now();
   PRESET_PROJECTS.forEach((preset, idx) => {
     if (existingByName.has(preset.name)) return;

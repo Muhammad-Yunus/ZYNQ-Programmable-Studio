@@ -913,6 +913,19 @@ function NodeSchematicArt({ type, category }: { type: string; category: Schemati
           <path d="M21 14l20-6M21 16l20 6M44 10v10" />
         </svg>
       );
+    case 'gpio_pin':
+    case 'ps_gpio_blink':
+      return (
+        <svg viewBox="0 0 64 30" className="w-12 h-7" fill="none">
+          <line x1="8" y1="10" x2="20" y2="10" stroke="#64748B" strokeWidth="1.5" />
+          <line x1="8" y1="20" x2="20" y2="20" stroke="#64748B" strokeWidth="1.5" />
+          <circle cx="28" cy="10" r="6" fill="#BBF7D0" stroke="#16A34A" strokeWidth="1.5" />
+          <circle cx="28" cy="10" r="2.2" fill="#16A34A" />
+          <circle cx="28" cy="20" r="6" fill="#FECACA" stroke="#DC2626" strokeWidth="1.5" />
+          <circle cx="28" cy="20" r="2.2" fill="#DC2626" />
+          <path d="M38 10h16M38 20h16" stroke="#64748B" strokeWidth="1.5" strokeDasharray="3 2" />
+        </svg>
+      );
     default:
       if (category === 'sdr') {
         return (

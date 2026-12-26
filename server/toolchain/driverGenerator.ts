@@ -140,7 +140,7 @@ ${extraMethodsSource}`;
   };
 }
 
-export function generateBlockDriver(node: SchematicNode): GeneratedBlockDriver {
+export function generateBlockDriver(node: SchematicNode, overrideGpioBaseAddr?: string): GeneratedBlockDriver {
   const inst = sanitizeId(node.instanceName || node.label);
   const upper = inst.toUpperCase();
   const slug = inst.toLowerCase();
@@ -211,6 +211,85 @@ void ${inst}_Step(void) {
 }
 `;
         break;
+
+      case 'ps_gpio_blink': {
+        const gpioBase = overrideGpioBaseAddr || node.config?.baseAddress || '0x41200000';
+        summary = 'FreeRTOS Task wrapping Xilinx XGpio PL LED Blink Driver (W13 Green / W14 Red)';
+        body = `#include "${hFile}"
+#include "FreeRTOS.h"
+#include "task.h"
+#include "xgpio.h"
+#include "xil_io.h"
+#include "xil_printf.h"
+#include "xparameters.h"
+
+#define ${upper}_GPIO_BASEADDR ${gpioBase}U
+#define ${upper}_LED_GREEN_BIT 0x01U /* EBAZ4205 W13 (active-low on PCB) */
+#define ${upper}_LED_RED_BIT   0x02U /* EBAZ4205 W14 (active-low on PCB) */
+#define ${upper}_BLINK_MS      500U
+
+static XGpio xLedGpio;
+static uint8_t ucLedDriverReady = 0U;
+static uintptr_t ulLedBaseAddr = (uintptr_t)${upper}_GPIO_BASEADDR;
+static volatile uint32_t ulBlinkCount = 0U;
+
+static void v${inst}_WriteMask(uint32_t mask) {
+    if (ucLedDriverReady) {
+        XGpio_DiscreteWrite(&xLedGpio, 1U, mask);
+    } else {
+        Xil_Out32(ulLedBaseAddr + 0x00U, mask);
+    }
+}
+
+static void v${inst}_BlinkTask(void *pvParameters) {
+    (void)pvParameters;
+    uint32_t mask = ${upper}_LED_GREEN_BIT;
+    for (;;) {
+        v${inst}_WriteMask(mask);
+        ulBlinkCount++;
+        if ((ulBlinkCount % 10U) == 0U) {
+            xil_printf("[${inst}] LED toggle #%lu (mask=0x%02lx, W13/W14)\\r\\n",
+                       (unsigned long)ulBlinkCount, (unsigned long)mask);
+        }
+        /* Alternate W13 (Green) and W14 (Red) every ${upper}_BLINK_MS ms */
+        mask ^= (${upper}_LED_GREEN_BIT | ${upper}_LED_RED_BIT);
+        vTaskDelay(pdMS_TO_TICKS(${upper}_BLINK_MS));
+    }
+}
+
+int ${inst}_Init(void) {
+#if defined(SDT)
+    if (XGpio_Initialize(&xLedGpio, (UINTPTR)ulLedBaseAddr) == XST_SUCCESS) {
+        XGpio_SetDataDirection(&xLedGpio, 1U, 0x00U);
+        ucLedDriverReady = 1U;
+    }
+#elif defined(XPAR_AXI_GPIO_LED_DEVICE_ID)
+    if (XGpio_Initialize(&xLedGpio, XPAR_AXI_GPIO_LED_DEVICE_ID) == XST_SUCCESS) {
+        XGpio_SetDataDirection(&xLedGpio, 1U, 0x00U);
+        ucLedDriverReady = 1U;
+    }
+#elif defined(XPAR_GPIO_0_DEVICE_ID)
+    if (XGpio_Initialize(&xLedGpio, XPAR_GPIO_0_DEVICE_ID) == XST_SUCCESS) {
+        XGpio_SetDataDirection(&xLedGpio, 1U, 0x00U);
+        ucLedDriverReady = 1U;
+    }
+#endif
+    if (!ucLedDriverReady) {
+        /* Direct AXI GPIO register fallback (TRI @ +0x04 = 0x00 -> all outputs) */
+        Xil_Out32(ulLedBaseAddr + 0x04U, 0x00U);
+    }
+    xil_printf("[${inst}] FreeRTOS XGpio LED task ready @ 0x%08lx (%s)\\r\\n",
+               (unsigned long)ulLedBaseAddr, ucLedDriverReady ? "XGpio" : "MMIO");
+    xTaskCreate(v${inst}_BlinkTask, "${inst}_Task", 512, NULL, 2, NULL);
+    return 0;
+}
+
+void ${inst}_Step(void) {
+    /* Autonomous blink runs inside v${inst}_BlinkTask via vTaskDelay(). */
+}
+`;
+        break;
+      }
 
       case 'ps_sd_fatfs':
         summary = 'Xilinx xilffs SDIO0 (MIO40..45) FatFs Logger Driver';
@@ -999,9 +1078,9 @@ int32_t ${inst}_ReadTempMilliC(${inst}_Drv_t *Inst) {
       return {
         headerFilename: hFile,
         sourceFilename: cFile,
-        driverSummary: 'Xilinx XGpio PL Pin Read/Write Driver',
-        headerContent: `#ifndef DRV_${upper}_H\n#define DRV_${upper}_H\n#include <stdint.h>\n#include "xgpio.h"\n#include "xparameters.h"\ntypedef struct { XGpio Gpio; uint8_t Ready; } ${inst}_Drv_t;\nint ${inst}_Init(${inst}_Drv_t *Inst);\nvoid ${inst}_Write(${inst}_Drv_t *Inst, uint32_t Mask);\n#endif\n`,
-        sourceContent: `#include "${hFile}"\nint ${inst}_Init(${inst}_Drv_t *Inst) {\n    if (!Inst) return -1;\n    Inst->Ready = 0U;\n#ifdef XPAR_${upper}_DEVICE_ID\n    if (XGpio_Initialize(&Inst->Gpio, XPAR_${upper}_DEVICE_ID) == XST_SUCCESS) {\n        XGpio_SetDataDirection(&Inst->Gpio, 1U, 0x00U);\n        Inst->Ready = 1U;\n        return 0;\n    }\n#elif defined(XPAR_GPIO_0_DEVICE_ID)\n    if (XGpio_Initialize(&Inst->Gpio, XPAR_GPIO_0_DEVICE_ID) == XST_SUCCESS) {\n        XGpio_SetDataDirection(&Inst->Gpio, 1U, 0x00U);\n        Inst->Ready = 1U;\n        return 0;\n    }\n#endif\n    return -1;\n}\nvoid ${inst}_Write(${inst}_Drv_t *Inst, uint32_t Mask) {\n    if (Inst && Inst->Ready) XGpio_DiscreteWrite(&Inst->Gpio, 1U, Mask);\n}\n`,
+        driverSummary: 'Xilinx XGpio PL Pin Read/Write Driver (SDT + Classic Vitis compatible)',
+        headerContent: `#ifndef DRV_${upper}_H\n#define DRV_${upper}_H\n#include <stdint.h>\n#include "xgpio.h"\n#include "xil_io.h"\n#include "xparameters.h"\n#ifndef XPAR_${upper}_BASEADDR\n#define XPAR_${upper}_BASEADDR ${baseAddr}U\n#endif\ntypedef struct { XGpio Gpio; uintptr_t BaseAddr; uint8_t Ready; } ${inst}_Drv_t;\nint ${inst}_Init(${inst}_Drv_t *Inst);\nvoid ${inst}_Write(${inst}_Drv_t *Inst, uint32_t Mask);\n#endif\n`,
+        sourceContent: `#include "${hFile}"\nint ${inst}_Init(${inst}_Drv_t *Inst) {\n    if (!Inst) return -1;\n    Inst->Ready = 0U;\n    Inst->BaseAddr = (uintptr_t)XPAR_${upper}_BASEADDR;\n#if defined(SDT)\n    if (XGpio_Initialize(&Inst->Gpio, (UINTPTR)Inst->BaseAddr) == XST_SUCCESS) {\n        XGpio_SetDataDirection(&Inst->Gpio, 1U, 0x00U);\n        Inst->Ready = 1U;\n        return 0;\n    }\n#elif defined(XPAR_${upper}_DEVICE_ID)\n    if (XGpio_Initialize(&Inst->Gpio, XPAR_${upper}_DEVICE_ID) == XST_SUCCESS) {\n        XGpio_SetDataDirection(&Inst->Gpio, 1U, 0x00U);\n        Inst->Ready = 1U;\n        return 0;\n    }\n#elif defined(XPAR_GPIO_0_DEVICE_ID)\n    if (XGpio_Initialize(&Inst->Gpio, XPAR_GPIO_0_DEVICE_ID) == XST_SUCCESS) {\n        XGpio_SetDataDirection(&Inst->Gpio, 1U, 0x00U);\n        Inst->Ready = 1U;\n        return 0;\n    }\n#endif\n    Xil_Out32(Inst->BaseAddr + 0x04U, 0x00U);\n    return 0;\n}\nvoid ${inst}_Write(${inst}_Drv_t *Inst, uint32_t Mask) {\n    if (!Inst) return;\n    if (Inst->Ready) {\n        XGpio_DiscreteWrite(&Inst->Gpio, 1U, Mask);\n    } else if (Inst->BaseAddr) {\n        Xil_Out32(Inst->BaseAddr + 0x00U, Mask);\n    }\n}\n`,
         initCall: `${inst}_Init(&x${inst});`,
         pollCall: `${inst}_Write(&x${inst}, (ulIrqCount & 0x1U));`,
       };
@@ -1095,12 +1174,14 @@ export function generateDriverAndBundleCollection(
   const driverDecls: string[] = [];
   const driverIncludes: string[] = [];
   const seenFiles = new Set<string>();
+  const hasPsGpioBlink = nodes.some((n) => n.type === 'ps_gpio_blink');
+  const firstGpioBaseAddr = nodes.find((n) => n.type === 'gpio_pin')?.config?.baseAddress;
 
   for (const node of nodes) {
     const inst = sanitizeId(node.instanceName || node.label);
     const domain = getNodeDomain(node);
     const hw = getHardwareViewForNode(node);
-    const drv = generateBlockDriver(node);
+    const drv = generateBlockDriver(node, firstGpioBaseAddr);
 
     blockBundles.push({
       nodeId: node.id,
@@ -1135,7 +1216,9 @@ export function generateDriverAndBundleCollection(
       if (domain === 'pl') {
         driverDecls.push(`${inst}_Drv_t x${inst};`);
         if (drv.initCall) plInitLines.push(`    ${drv.initCall}`);
-        if (drv.pollCall) plPollLines.push(`        ${drv.pollCall}`);
+        if (drv.pollCall && !(hasPsGpioBlink && node.type === 'gpio_pin')) {
+          plPollLines.push(`        ${drv.pollCall}`);
+        }
         if (drv.irqAckCall) irqAckLines.push(`    ${drv.irqAckCall}`);
       } else {
         if (drv.initCall) psInitLines.push(`    ${drv.initCall}`);

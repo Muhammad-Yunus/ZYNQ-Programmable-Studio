@@ -745,6 +745,46 @@ export const PRESET_PROJECTS: PresetProjectSpec[] = [
       edge('e20_8', 'b20_hls', 'ap_irq', 'b20_sink', 'in_stream', 'irq', 'IRQ_F2P[0]'),
     ],
   }),
+
+  // 21. axi_gpio_led_blink
+  definePreset({
+    key: 'axi_gpio_led_blink',
+    name: 'axi_gpio_led_blink',
+    title: '21. AXI GPIO PL LED Blink (W13/W14) + PS Task',
+    description:
+      'Minimal EBAZ4205 PL LED blink design: PS7 FCLK0 feeds a wrapped FreeRTOS XGpio driver task (PS_GPIO_Blink) that drives 2-bit AXI GPIO (xilinx.com:ip:axi_gpio:2.0 @ 0x41200000) mapped to onboard Green (W13) and Red (W14) LEDs with alternating 500 ms blink and UART1 heartbeat.',
+    status: 'bitstream_ready',
+    clockFreqMhz: 50,
+    sshHost: '192.168.1.100',
+    uartPort: '/dev/ttyUSB0',
+    nodes: [
+      makeNode('g21_fclk', 'ps_fclk', 48, 160, {
+        instanceName: 'PS_FCLK_1',
+        subtitle: 'PS7 FCLK_CLK0 (50MHz)',
+        config: { clockFreqMhz: 50 },
+      }),
+      makeNode('g21_blink', 'ps_gpio_blink', 272, 160, {
+        instanceName: 'PS_GPIO_Blink_1',
+        subtitle: 'FreeRTOS XGpio Task\nW13/W14 Blink (500ms)',
+      }),
+      makeNode('g21_gpio', 'gpio_pin', 496, 160, {
+        instanceName: 'AXI_GPIO_LED',
+        label: 'AXI_GPIO_LED',
+        subtitle: '2-bit LED Output\nW13 (G) · W14 (R)',
+        config: { baseAddress: '0x41200000', pinAssignment: 'W13, W14', ioStandard: 'LVCMOS33' },
+      }),
+    ],
+    edges: [
+      edge('e21_1', 'g21_fclk', 'fclk0', 'g21_blink', 'clk_in', 'clock'),
+      edge('e21_2', 'g21_blink', 'axi_ctrl', 'g21_gpio', 's_axi', 'control'),
+    ],
+    pinOverrides: {
+      g21_gpio: [
+        { nodeId: 'g21_gpio', signalName: 'GPIO_0', ebazPin: 'W13', headerGroup: 'LED', ioStandard: 'LVCMOS33', direction: 'out' },
+        { nodeId: 'g21_gpio', signalName: 'GPIO_1', ebazPin: 'W14', headerGroup: 'LED', ioStandard: 'LVCMOS33', direction: 'out' },
+      ],
+    },
+  }),
 ];
 
 export function getPresetByKey(key: string): PresetProjectSpec {

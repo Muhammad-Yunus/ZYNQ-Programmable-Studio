@@ -10,7 +10,6 @@ import {
   Code16Regular,
   Delete16Regular,
   DismissCircle16Filled,
-  Maximize16Regular,
   Play16Regular,
   PlugConnected16Regular,
   Pulse20Regular,
@@ -362,11 +361,58 @@ export default function TerminalPanel({
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   const [scopePaused, setScopePaused] = useState(false);
-  const [tallMode, setTallMode] = useState(false);
+  const [panelHeight, setPanelHeight] = useState<number>(() => {
+    try {
+      const saved = Number(window.localStorage.getItem('zynq_terminal_height'));
+      if (Number.isFinite(saved) && saved >= 120 && saved <= 720) {
+        return saved;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return 204;
+  });
+  const [isResizing, setIsResizing] = useState(false);
+  const resizeDragRef = useRef<{ startY: number; startHeight: number } | null>(null);
   const [serialConnected, setSerialConnected] = useState(false);
   const [serialLabel, setSerialLabel] = useState('');
   const [serialRxBytes, setSerialRxBytes] = useState(0);
   const [samples, setSamples] = useState<number[]>([]);
+
+  useEffect(() => {
+    if (!isResizing) return;
+    const handleMove = (e: MouseEvent) => {
+      if (!resizeDragRef.current) return;
+      const deltaY = resizeDragRef.current.startY - e.clientY;
+      const maxH = Math.max(240, window.innerHeight - 160);
+      const next = Math.max(120, Math.min(maxH, Math.round(resizeDragRef.current.startHeight + deltaY)));
+      setPanelHeight(next);
+    };
+    const handleUp = () => {
+      setIsResizing(false);
+      resizeDragRef.current = null;
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+    };
+    document.body.style.cursor = 'row-resize';
+    document.body.style.userSelect = 'none';
+    window.addEventListener('mousemove', handleMove);
+    window.addEventListener('mouseup', handleUp);
+    return () => {
+      window.removeEventListener('mousemove', handleMove);
+      window.removeEventListener('mouseup', handleUp);
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+    };
+  }, [isResizing]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('zynq_terminal_height', String(panelHeight));
+    } catch {
+      // ignore storage errors
+    }
+  }, [panelHeight]);
 
   const pipeline = useMemo(
     () => deriveBuildPipeline(builds, activeBuildStage, logs),
@@ -529,10 +575,27 @@ export default function TerminalPanel({
 
   return (
     <div
-      className={`bg-white border-t border-slate-200 flex flex-col shrink-0 transition-all ${
-        collapsed ? 'h-8' : tallMode || activeTab === 'serial' ? 'h-[268px]' : 'h-[172px]'
+      className={`relative bg-white border-t border-slate-200 flex flex-col shrink-0 ${
+        collapsed ? 'h-8' : ''
       }`}
+      style={collapsed ? undefined : { height: `${panelHeight}px` }}
     >
+      {/* Drag Splitter Handle for Resizing Bottom Dock Height */}
+      {!collapsed && (
+        <div
+          role="separator"
+          aria-orientation="horizontal"
+          title="Drag up/down to resize terminal height"
+          onMouseDown={(e) => {
+            e.preventDefault();
+            resizeDragRef.current = { startY: e.clientY, startHeight: panelHeight };
+            setIsResizing(true);
+          }}
+          className={`absolute left-0 right-0 -top-[3px] h-[6px] z-20 cursor-row-resize transition-colors ${
+            isResizing ? 'bg-[#BFA90C]/70' : 'hover:bg-[#E5D35E]/80'
+          }`}
+        />
+      )}
       {/* Terminal Tab Header */}
       <div className="h-8 px-2 border-b border-slate-200 bg-[#F8F9FB] flex items-center justify-between gap-2 shrink-0 overflow-hidden">
         <div className="flex items-center gap-0.5 min-w-0 overflow-x-auto">
@@ -689,20 +752,6 @@ export default function TerminalPanel({
                 </>
               )}
             </div>
-          )}
-          {!collapsed && (
-            <button
-              type="button"
-              onClick={() => setTallMode((t) => !t)}
-              title={tallMode ? 'Compact Terminal Height' : 'Expand Terminal Height'}
-              className={`w-6 h-6 rounded flex items-center justify-center transition-colors ${
-                tallMode
-                  ? 'bg-[#F6EEB8] text-[#353004] hover:bg-[#EAD971]'
-                  : 'text-slate-500 hover:text-slate-900 hover:bg-slate-200/60'
-              }`}
-            >
-              <Maximize16Regular />
-            </button>
           )}
           <button
             type="button"
