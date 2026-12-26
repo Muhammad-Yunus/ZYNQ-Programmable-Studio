@@ -1271,12 +1271,6 @@ export default function StudioEditor() {
                     Node Properties
                   </button>
                 </div>
-
-                {rightTab === 'pinout' && (
-                  <span className="text-[11px] font-semibold text-[#353004] bg-[#F6EEB8] border border-[#CFB904] rounded px-2 py-0.5 whitespace-nowrap shrink-0">
-                    {pins.length} active pins (EBAZ4205)
-                  </span>
-                )}
               </div>
 
               {/* Right Panel Main Body */}
