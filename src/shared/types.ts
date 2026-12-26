@@ -269,6 +269,26 @@ export interface ProjectVersionRestoreResponse {
   edges: SchematicEdge[];
   pins: PinMapping[];
   codegen: CodegenBundle;
+  cacheStatus?: BuildCacheStatus;
+}
+
+export type VivadoBuildPlan =
+  | 'none'
+  | 'cached'
+  | 'impl_only'
+  | 'synth_impl'
+  | 'full';
+
+export interface BuildCacheStatus {
+  plan: VivadoBuildPlan;
+  reason: string;
+  changedParts: Array<'bd' | 'rtl' | 'xdc' | 'ps' | 'schema' | 'artifacts'>;
+  hasBit: boolean;
+  hasXsa: boolean;
+  hasElf: boolean;
+  sdkStale: boolean;
+  sdkReason: string;
+  lastHwBuildAt: string | null;
 }
 
 export interface ProjectDetailResponse {
@@ -278,4 +298,5 @@ export interface ProjectDetailResponse {
   pins: PinMapping[];
   builds: BuildRunRecord[];
   codegen: CodegenBundle;
+  cacheStatus?: BuildCacheStatus;
 }

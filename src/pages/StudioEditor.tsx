@@ -22,6 +22,7 @@ import VersionHistoryPanel from '../components/VersionHistoryPanel';
 import { createNodeFromLibrary, type BlockLibraryItem } from '../shared/blockTemplates';
 import { buildDefaultPinsForNode } from '../shared/ioPinSpecs';
 import type {
+  BuildCacheStatus,
   BuildRunRecord,
   CodegenBundle,
   PinMapping,
@@ -71,6 +72,7 @@ export default function StudioEditor() {
   const [versionsError, setVersionsError] = useState<string | null>(null);
   const [focusSaveVersionSeq, setFocusSaveVersionSeq] = useState(0);
   const [codegen, setCodegen] = useState<CodegenBundle | null>(null);
+  const [cacheStatus, setCacheStatus] = useState<BuildCacheStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [historyCounts, setHistoryCounts] = useState({ undo: 0, redo: 0 });
 
@@ -207,6 +209,7 @@ export default function StudioEditor() {
               setProject(d.project);
               setBuilds(d.builds);
               setCodegen(d.codegen);
+              if (d.cacheStatus) setCacheStatus(d.cacheStatus);
             });
           }
         } catch {
@@ -345,6 +348,7 @@ export default function StudioEditor() {
       latestStateRef.current = cloneSnapshot(detail.nodes, detail.edges, detail.pins);
       setBuilds(detail.builds);
       setCodegen(detail.codegen);
+      setCacheStatus(detail.cacheStatus ?? null);
       setAllProjects(list);
       setVersions(versionResult.items);
       setVersionsError(versionResult.error);
@@ -407,6 +411,7 @@ export default function StudioEditor() {
         const res = await api.saveGraph(projectId, nextNodes, nextEdges);
         if (seq === applySeqRef.current) {
           setCodegen(res.codegen);
+          if (res.cacheStatus) setCacheStatus(res.cacheStatus);
         }
       });
     },
@@ -443,6 +448,7 @@ export default function StudioEditor() {
         setPins(res.pins);
         if (seq === applySeqRef.current) {
           setCodegen(res.codegen);
+          if (res.cacheStatus) setCacheStatus(res.cacheStatus);
         }
         setOutputNotes((prev) => [
           ...prev,
@@ -489,9 +495,11 @@ export default function StudioEditor() {
               latestStateRef.current = cloneSnapshot(snap.nodes, snap.edges, pinRes.pins);
               setPins(pinRes.pins);
               setCodegen(pinRes.codegen);
+              if (pinRes.cacheStatus) setCacheStatus(pinRes.cacheStatus);
             }
           } else if (seq === applySeqRef.current) {
             setCodegen(graphRes.codegen);
+            if (graphRes.cacheStatus) setCacheStatus(graphRes.cacheStatus);
           }
         });
         setOutputNotes((prev) => [
@@ -722,6 +730,7 @@ export default function StudioEditor() {
         await enqueueSync(async () => {
           const res = await api.saveGraph(projectId, cur.nodes, cur.edges);
           setCodegen(res.codegen);
+          if (res.cacheStatus) setCacheStatus(res.cacheStatus);
         });
       }
       const created = await enqueueSync(() => api.createVersion(projectId, label, note));
@@ -755,6 +764,7 @@ export default function StudioEditor() {
       setPins(res.pins);
       if (seq === applySeqRef.current) {
         setCodegen(res.codegen);
+        if (res.cacheStatus) setCacheStatus(res.cacheStatus);
       }
       latestStateRef.current = cloneSnapshot(res.nodes, res.edges, res.pins);
       setSelectedNodeId((prev) =>
@@ -797,6 +807,7 @@ export default function StudioEditor() {
       await enqueueSync(async () => {
         const res = await api.saveGraph(projectId, cur.nodes, cur.edges);
         setCodegen(res.codegen);
+        if (res.cacheStatus) setCacheStatus(res.cacheStatus);
       });
     } else if (inFlightSavesRef.current > 0) {
       await syncQueueRef.current;
@@ -830,25 +841,27 @@ export default function StudioEditor() {
       }
     });
 
-  const handleRunVivado = async () => {
+  const handleRunVivado = async (forceRebuild = false) => {
     if (actionLockRef.current || isBuildRunning) return;
     beginImmediateJobFeedback(
       'vivado',
-      'Starting Vivado Bitstream build — saving latest schematic edits & queueing job...'
+      forceRebuild
+        ? 'Starting forced FULL Vivado rebuild (bypassing cache) — saving latest schematic edits...'
+        : 'Starting Vivado Bitstream build — saving latest schematic edits & queueing job...'
     );
     await waitForNextPaint();
     try {
       await flushPendingGraphSave();
-      const res = await api.triggerVivadoBuild(projectId);
+      const res = await api.triggerVivadoBuild(projectId, { forceRebuild });
       setBuildLogs((prev) => [
         ...prev,
-        `[INFO] Build #${res.buildId} accepted by backend — connecting to live log stream...`,
+        `[INFO] Build #${res.buildId}${forceRebuild ? ' (FULL rebuild)' : ''} accepted by backend — connecting to live log stream...`,
       ]);
       streamBuildLogs(res.buildId, 'vivado', true);
       void refreshVersions();
     } catch (err) {
       resetJobLock();
-      reportActionError('Vivado Bitstream', err);
+      reportActionError(forceRebuild ? 'Rebuild Bitstream (Full)' : 'Vivado Bitstream', err);
     }
   };
 
@@ -945,6 +958,7 @@ export default function StudioEditor() {
       );
       if (seq === applySeqRef.current) {
         setCodegen(res.codegen);
+        if (res.cacheStatus) setCacheStatus(res.cacheStatus);
       }
       if (res.project) setProject(res.project);
       setSelectedNodeId(res.importedNode.id);
@@ -1066,6 +1080,7 @@ export default function StudioEditor() {
       onCloseProjectMenu={() => setProjectMenuOpen(false)}
       onSelectProject={(pid) => navigate(`/projects/${pid}`)}
       onUploadBitHwh={() => fileInputRef.current?.click()}
+      onForceRebuildVivado={() => void handleRunVivado(true)}
       onBuildSdk={() => void handleRunVitis()}
       onFlashTarget={() => void handleFlash('jtag_pl')}
       onDeployRun={() => void handleFlash('jtag_all')}
@@ -1130,6 +1145,7 @@ export default function StudioEditor() {
               isRunning={isBuildRunning}
               builds={builds}
               activeBuildStage={activeBuildStage}
+              cacheStatus={cacheStatus}
               nodes={nodes}
               project={project}
               collapsed={terminalCollapsed}
@@ -1181,6 +1197,7 @@ export default function StudioEditor() {
                 isRunning={isBuildRunning}
                 builds={builds}
                 activeBuildStage={activeBuildStage}
+                cacheStatus={cacheStatus}
                 nodes={nodes}
                 project={project}
                 collapsed={terminalCollapsed}
@@ -1375,6 +1392,7 @@ export default function StudioEditor() {
                   const res = await api.updateProject(project.id, patch);
                   setProject(res.project);
                   setCodegen(res.codegen);
+                  if (res.cacheStatus) setCacheStatus(res.cacheStatus);
                 }}
                 onSelectBuildLogs={(logs) => {
                   setBuildLogs(logs.split('\n'));

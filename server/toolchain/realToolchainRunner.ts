@@ -7,6 +7,8 @@ import { db } from '../db';
 import { buildRuns, pinMappings, projectGraphs, projects } from '../db/schema';
 import { getArtifactsBaseDir, serverLog } from '../logger';
 import type {
+  BuildCacheStatus,
+  CodegenBundle,
   JtagProbeScanResponse,
   PinMapping,
   ProjectRecord,
@@ -1076,7 +1078,10 @@ export async function verifyLiveToolchain(): Promise<ToolchainVerifyResponse> {
   };
 }
 
-interface VivadoCacheManifest {
+export const VIVADO_CACHE_VERSION = 2;
+
+export interface VivadoCacheManifest {
+  cacheVersion?: number;
   hwHash: string;
   bdHash: string;
   rtlHash: string;
@@ -1085,24 +1090,208 @@ interface VivadoCacheManifest {
   updatedAt: string;
 }
 
+interface VitisCacheManifest {
+  psHash: string;
+  hwHash: string | null;
+  xsaMtime: number;
+  succeeded: boolean;
+  updatedAt: string;
+}
+
 function sha256Text(text: string): string {
   return crypto.createHash('sha256').update(text, 'utf8').digest('hex');
 }
 
-function computeVivadoInputHashes(
+function normalizeTextForHash(text: string): string {
+  return text.replace(/\r\n/g, '\n');
+}
+
+export function computeVivadoInputHashes(
   vivadoTcl: string,
   xdc: string,
-  verilogFiles: Array<{ filename: string; content: string }>
+  verilogFiles: Array<{ filename: string; content: string }>,
+  cCode = '',
+  driverFiles: Array<{ filename: string; headerFilename: string; headerContent: string; sourceContent: string }> = [],
+  vitisTcl = ''
 ) {
   const sortedRtl = [...verilogFiles]
     .sort((a, b) => a.filename.localeCompare(b.filename))
-    .map((f) => `---${f.filename}---\n${f.content}`)
+    .map((f) => `---${f.filename}---\n${normalizeTextForHash(f.content)}`)
     .join('\n');
-  const bdHash = sha256Text(vivadoTcl);
+  const sortedDrivers = [...driverFiles]
+    .sort((a, b) => a.filename.localeCompare(b.filename))
+    .map(
+      (f) =>
+        `---${f.headerFilename}---\n${normalizeTextForHash(f.headerContent)}\n---${f.filename}---\n${normalizeTextForHash(f.sourceContent)}`
+    )
+    .join('\n');
+  const bdHash = sha256Text(normalizeTextForHash(vivadoTcl));
   const rtlHash = sha256Text(sortedRtl);
-  const xdcHash = sha256Text(xdc);
-  const hwHash = sha256Text(`${bdHash}\n${rtlHash}\n${xdcHash}`);
-  return { hwHash, bdHash, rtlHash, xdcHash };
+  const xdcHash = sha256Text(normalizeTextForHash(xdc));
+  const psHash = sha256Text(
+    `${normalizeTextForHash(cCode)}\n${sortedDrivers}\n${normalizeTextForHash(vitisTcl)}`
+  );
+  const hwHash = sha256Text(`v${VIVADO_CACHE_VERSION}\n${bdHash}\n${rtlHash}\n${xdcHash}`);
+  return { hwHash, bdHash, rtlHash, xdcHash, psHash };
+}
+
+export function invalidateVivadoCacheFiles(projectId: number): void {
+  const buildDir = path.join(getArtifactsBaseDir(), String(projectId), 'build');
+  for (const name of ['.vivado_cache.json', '.bd_ready', 'last_routed.dcp']) {
+    const target = path.join(buildDir, name);
+    try {
+      if (fs.existsSync(target)) fs.unlinkSync(target);
+    } catch {
+      // ignore cleanup errors
+    }
+  }
+}
+
+export function computeProjectCacheStatus(
+  projectId: number,
+  project: ProjectRecord,
+  codegen: CodegenBundle
+): BuildCacheStatus {
+  const projSafe = project.name.replace(/[^a-zA-Z0-9_]/g, '_');
+  const artifactDir = path.join(getArtifactsBaseDir(), String(projectId));
+  const buildDir = path.join(artifactDir, 'build');
+  const bitOut = path.join(buildDir, `${projSafe}.bit`);
+  const legacyBitOut = path.join(artifactDir, `${projSafe}.bit`);
+  const xsaOut = path.join(buildDir, `${projSafe}.xsa`);
+  const legacyXsaOut = path.join(artifactDir, `${projSafe}.xsa`);
+  const elfOut = path.join(buildDir, 'ebaz_freertos.elf');
+  const xprPath = path.join(artifactDir, 'vivado_proj', `${projSafe}.xpr`);
+  const bdReadyPath = path.join(buildDir, '.bd_ready');
+  const cachePath = path.join(buildDir, '.vivado_cache.json');
+  const vitisCachePath = path.join(buildDir, '.vitis_cache.json');
+
+  const hasBit = fs.existsSync(bitOut) || fs.existsSync(legacyBitOut);
+  const hasXsa = fs.existsSync(xsaOut) || fs.existsSync(legacyXsaOut);
+  const hasElf = fs.existsSync(elfOut);
+  const activeXsa = fs.existsSync(xsaOut) ? xsaOut : fs.existsSync(legacyXsaOut) ? legacyXsaOut : null;
+
+  const hashes = computeVivadoInputHashes(
+    codegen.vivadoTcl,
+    codegen.xdc,
+    codegen.verilogFiles,
+    codegen.cCode,
+    codegen.driverFiles,
+    codegen.vitisTcl
+  );
+
+  let prevCache: VivadoCacheManifest | null = null;
+  if (fs.existsSync(cachePath)) {
+    try {
+      prevCache = JSON.parse(fs.readFileSync(cachePath, 'utf8')) as VivadoCacheManifest;
+    } catch {
+      prevCache = null;
+    }
+  }
+
+  let prevVitis: VitisCacheManifest | null = null;
+  if (fs.existsSync(vitisCachePath)) {
+    try {
+      prevVitis = JSON.parse(fs.readFileSync(vitisCachePath, 'utf8')) as VitisCacheManifest;
+    } catch {
+      prevVitis = null;
+    }
+  }
+
+  const changedParts: BuildCacheStatus['changedParts'] = [];
+  let plan: BuildCacheStatus['plan'] = 'none';
+  let reason = 'No bitstream cache yet — first PL build will run full synthesis.';
+
+  if (!prevCache || !prevCache.succeeded) {
+    if (hasBit && hasXsa) {
+      changedParts.push('schema');
+      plan = 'full';
+      reason = 'Legacy or unverified bitstream cache — full rebuild recommended.';
+    } else if (hasBit && !hasXsa) {
+      changedParts.push('artifacts');
+      plan = 'full';
+      reason = 'Imported .bit present without matching build cache — run full PL build to sync XSA.';
+    }
+  } else {
+    const schemaOutdated = prevCache.cacheVersion !== VIVADO_CACHE_VERSION;
+    const bdChanged = prevCache.bdHash !== hashes.bdHash;
+    const rtlChanged = prevCache.rtlHash !== hashes.rtlHash;
+    const xdcChanged = prevCache.xdcHash !== hashes.xdcHash;
+
+    if (schemaOutdated) changedParts.push('schema');
+    if (bdChanged) changedParts.push('bd');
+    if (rtlChanged) changedParts.push('rtl');
+    if (xdcChanged) changedParts.push('xdc');
+    if (!hasBit || !hasXsa) changedParts.push('artifacts');
+
+    if (
+      !schemaOutdated &&
+      prevCache.hwHash === hashes.hwHash &&
+      hasBit &&
+      hasXsa
+    ) {
+      plan = 'cached';
+      reason = 'PL inputs match last successful build — cache is up to date.';
+    } else if (schemaOutdated || bdChanged) {
+      plan = 'full';
+      reason = schemaOutdated
+        ? 'Generator/cache version updated — full PL rebuild required.'
+        : 'Block Design, IP parameters, or clock changed — full PL rebuild required.';
+    } else if (fs.existsSync(xprPath) && fs.existsSync(bdReadyPath)) {
+      if (rtlChanged) {
+        plan = 'synth_impl';
+        reason = 'Custom Verilog RTL changed — incremental Synth + P&R + Bitstream (reuses OOC IPs).';
+      } else if (xdcChanged) {
+        plan = 'impl_only';
+        reason = 'XDC pin constraints changed — P&R + Bitstream only (reuses Synthesis).';
+      } else {
+        plan = 'impl_only';
+        reason = 'Bitstream artifact missing — re-running P&R + Bitstream.';
+      }
+    } else {
+      plan = 'full';
+      reason = rtlChanged
+        ? 'Verilog RTL changed (no project checkpoint) — full PL rebuild required.'
+        : xdcChanged
+        ? 'XDC constraints changed (no project checkpoint) — full PL rebuild required.'
+        : 'Cached artifacts missing — full PL rebuild required.';
+    }
+  }
+
+  let sdkStale = false;
+  let sdkReason = hasElf ? 'SDK firmware matches current PS sources.' : 'SDK firmware not built yet.';
+  if (hasElf && prevVitis?.succeeded) {
+    const xsaMtime = activeXsa ? fs.statSync(activeXsa).mtimeMs : 0;
+    if (plan !== 'cached' && plan !== 'none') {
+      sdkStale = true;
+      sdkReason = 'PL hardware changed — rebuild PL bitstream, then rebuild SDK.';
+    } else if (prevVitis.psHash !== hashes.psHash) {
+      sdkStale = true;
+      changedParts.push('ps');
+      sdkReason = 'PS parameters, FreeRTOS driver, or C source changed — rebuild C/C++ SDK.';
+    } else if (xsaMtime > prevVitis.xsaMtime + 500) {
+      sdkStale = true;
+      sdkReason = 'Hardware XSA is newer than ebaz_freertos.elf — rebuild C/C++ SDK.';
+    }
+  } else if (hasElf && prevCache?.succeeded && prevCache.hwHash !== hashes.hwHash) {
+    sdkStale = true;
+    sdkReason = 'PL hardware changed since last SDK build.';
+  } else if (prevVitis?.succeeded && prevVitis.psHash !== hashes.psHash) {
+    changedParts.push('ps');
+    sdkStale = true;
+    sdkReason = 'PS sources changed — rebuild C/C++ SDK.';
+  }
+
+  return {
+    plan,
+    reason,
+    changedParts,
+    hasBit,
+    hasXsa,
+    hasElf,
+    sdkStale,
+    sdkReason,
+    lastHwBuildAt: prevCache?.succeeded ? prevCache.updatedAt : null,
+  };
 }
 
 function writeIncrementalVivadoTcl(
@@ -1198,7 +1387,12 @@ puts "ZYNQ Programmable Studio: Incremental Bitstream ./build/${projSafe}.bit an
   fs.writeFileSync(scriptPath, script, 'utf8');
 }
 
-export async function runRealVivadoBuild(buildId: number, projectId: number) {
+export async function runRealVivadoBuild(
+  buildId: number,
+  projectId: number,
+  options: { forceRebuild?: boolean } = {}
+) {
+  const forceRebuild = Boolean(options.forceRebuild);
   const startedAt = Date.now();
   const loaded = loadProjectBundleInput(projectId);
   if (!loaded) return;
@@ -1245,7 +1439,14 @@ export async function runRealVivadoBuild(buildId: number, projectId: number) {
     const cachePath = path.join(buildDir, '.vivado_cache.json');
     const lastRoutedDcp = path.join(buildDir, 'last_routed.dcp');
 
-    const hashes = computeVivadoInputHashes(bundle.vivadoTcl, bundle.xdc, bundle.verilogFiles);
+    const hashes = computeVivadoInputHashes(
+      bundle.vivadoTcl,
+      bundle.xdc,
+      bundle.verilogFiles,
+      bundle.cCode,
+      bundle.driverFiles,
+      bundle.vitisTcl
+    );
     let prevCache: VivadoCacheManifest | null = null;
     if (fs.existsSync(cachePath)) {
       try {
@@ -1255,15 +1456,20 @@ export async function runRealVivadoBuild(buildId: number, projectId: number) {
       }
     }
 
-    // Tier 1: Exact hardware input match + artifacts exist -> instant reuse
+    const schemaMatches = prevCache?.cacheVersion === VIVADO_CACHE_VERSION;
+
+    // Tier 1: Exact hardware input match + artifacts exist -> instant reuse (skipped on forceRebuild)
     if (
+      !forceRebuild &&
       prevCache?.succeeded &&
+      schemaMatches &&
       prevCache.hwHash === hashes.hwHash &&
       fs.existsSync(bitOut) &&
       fs.existsSync(xsaOut)
     ) {
       append(`[CACHE] Hardware inputs unchanged (design_1.tcl, ebaz4205.xdc, rtl/*.v match last successful build).`);
       append(`[CACHE] Reusing ${projSafe}.bit (${describeFileStat(bitOut)}) & ${projSafe}.xsa (${describeFileStat(xsaOut)}).`);
+      append(`[HINT] Use "Rebuild Bitstream (Full)" under the Deploy dropdown if you want to bypass cache.`);
       db.update(projects)
         .set({ status: 'bitstream_ready', updatedAt: new Date().toISOString() })
         .where(eq(projects.id, projectId))
@@ -1275,6 +1481,8 @@ export async function runRealVivadoBuild(buildId: number, projectId: number) {
     // Tier 2: Same Block Design + existing vivado_proj with .bd_ready -> incremental rebuild
     // Reuses all cached OOC IP .dcp runs, skips synth_1 if RTL unchanged, and uses last_routed.dcp for impl_1.
     const canIncremental =
+      !forceRebuild &&
+      schemaMatches &&
       prevCache?.bdHash === hashes.bdHash &&
       fs.existsSync(xprPath) &&
       fs.existsSync(bdReadyPath);
@@ -1290,11 +1498,22 @@ export async function runRealVivadoBuild(buildId: number, projectId: number) {
         xdcChanged
       );
       scriptToRun = 'vivado_incremental.tcl';
-      append(
-        `[CACHE] Incremental mode: Block Design unchanged; reusing vivado_proj & OOC IP checkpoints (rtlChanged=${rtlChanged}, xdcChanged=${xdcChanged}).`
-      );
+      const stageNote = rtlChanged
+        ? 'RTL changed -> re-running Synth + P&R + Bitstream (keeping OOC IP checkpoints)'
+        : xdcChanged
+        ? 'XDC constraints changed -> skipping Synth, re-running P&R + Bitstream'
+        : 'Artifact missing -> re-running P&R + Bitstream';
+      append(`[CACHE] Incremental mode: ${stageNote}.`);
     } else {
-      append(`[CACHE] Full build mode: running design_1.tcl (will cache OOC IPs & routed checkpoint for future runs).`);
+      const reasons: string[] = [];
+      if (forceRebuild) reasons.push('forceRebuild requested');
+      else if (!prevCache) reasons.push('no prior cache');
+      else {
+        if (!schemaMatches) reasons.push('cache schema updated');
+        if (prevCache.bdHash !== hashes.bdHash) reasons.push('Block Design/parameters changed');
+        if (!fs.existsSync(xprPath) || !fs.existsSync(bdReadyPath)) reasons.push('missing vivado_proj checkpoint');
+      }
+      append(`[CACHE] Full build mode (${reasons.join(', ') || 'clean rebuild'}): running design_1.tcl from scratch.`);
       try {
         if (fs.existsSync(bdReadyPath)) fs.unlinkSync(bdReadyPath);
         if (fs.existsSync(lastRoutedDcp)) fs.unlinkSync(lastRoutedDcp);
@@ -1305,6 +1524,7 @@ export async function runRealVivadoBuild(buildId: number, projectId: number) {
         cachePath,
         JSON.stringify(
           {
+            cacheVersion: VIVADO_CACHE_VERSION,
             hwHash: hashes.hwHash,
             bdHash: hashes.bdHash,
             rtlHash: hashes.rtlHash,
@@ -1354,6 +1574,7 @@ export async function runRealVivadoBuild(buildId: number, projectId: number) {
       cachePath,
       JSON.stringify(
         {
+          cacheVersion: VIVADO_CACHE_VERSION,
           hwHash: hashes.hwHash,
           bdHash: hashes.bdHash,
           rtlHash: hashes.rtlHash,
@@ -2033,6 +2254,34 @@ end = .;
           `[WARN] bootgen failed (exit=${bgCode}, error=${bootgenSawError}); BOOT.BIN was not updated (JTAG deploy still works via ebaz_freertos.elf).`
         );
       }
+    }
+
+    try {
+      const psHashes = computeVivadoInputHashes(
+        bundle.vivadoTcl,
+        bundle.xdc,
+        bundle.verilogFiles,
+        bundle.cCode,
+        bundle.driverFiles,
+        bundle.vitisTcl
+      );
+      fs.writeFileSync(
+        path.join(artifactDir, 'build', '.vitis_cache.json'),
+        JSON.stringify(
+          {
+            psHash: psHashes.psHash,
+            hwHash: psHashes.hwHash,
+            xsaMtime,
+            succeeded: true,
+            updatedAt: new Date().toISOString(),
+          } satisfies VitisCacheManifest,
+          null,
+          2
+        ),
+        'utf8'
+      );
+    } catch {
+      // ignore optional cache manifest error
     }
 
     succeed(startedAt, artifactPath);

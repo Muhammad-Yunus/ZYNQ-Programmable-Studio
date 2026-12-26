@@ -14,8 +14,14 @@ import {
   PlugConnected16Regular,
   Pulse20Regular,
   Stop16Regular,
+  Warning16Filled,
 } from '@fluentui/react-icons';
-import type { BuildRunRecord, ProjectRecord, SchematicNode } from '../shared/types';
+import type {
+  BuildCacheStatus,
+  BuildRunRecord,
+  ProjectRecord,
+  SchematicNode,
+} from '../shared/types';
 import SerialClientView from './SerialClientView';
 
 export type TerminalTab = 'output' | 'build' | 'serial' | 'axi' | 'telemetry';
@@ -28,6 +34,7 @@ interface TerminalPanelProps {
   isRunning: boolean;
   builds?: BuildRunRecord[];
   activeBuildStage?: 'vivado' | 'vitis' | 'jtag_pl' | 'jtag_all' | null;
+  cacheStatus?: BuildCacheStatus | null;
   nodes: SchematicNode[];
   project: ProjectRecord;
   collapsed: boolean;
@@ -35,7 +42,7 @@ interface TerminalPanelProps {
   onSerialConnectionChange?: (connected: boolean, label: string) => void;
 }
 
-type PipelineStageStatus = 'idle' | 'running' | 'success' | 'failed';
+type PipelineStageStatus = 'idle' | 'running' | 'success' | 'failed' | 'stale';
 
 interface PipelineStageView {
   key: 'synth' | 'pnr' | 'bit' | 'sdk';
@@ -43,6 +50,7 @@ interface PipelineStageView {
   shortLabel: string;
   status: PipelineStageStatus;
   detail: string;
+  tooltip?: string;
   cached?: boolean;
 }
 
@@ -84,12 +92,14 @@ function pickLatestBuild(
 function deriveBuildPipeline(
   builds: BuildRunRecord[],
   activeBuildStage: TerminalPanelProps['activeBuildStage'],
-  liveLogs: string[]
+  liveLogs: string[],
+  cacheStatus: BuildCacheStatus | null | undefined
 ): {
   stages: PipelineStageView[];
   hwBuildId: number | null;
   sdkBuildId: number | null;
   cacheModeLabel: string | null;
+  statusSummary: { label: string; tone: 'ok' | 'stale' | 'idle'; tooltip: string } | null;
 } {
   const latestVivado = pickLatestBuild(builds, 'vivado_bitstream');
   const latestVitis = pickLatestBuild(builds, 'vitis_elf');
@@ -188,6 +198,87 @@ function deriveBuildPipeline(
     sdkDetail = 'Failed';
   }
 
+  const hwIsRunning = activeBuildStage === 'vivado' || latestVivado?.status === 'running';
+  const sdkIsRunning = activeBuildStage === 'vitis' || latestVitis?.status === 'running';
+  let synthTooltip: string | undefined;
+  let pnrTooltip: string | undefined;
+  let bitTooltip: string | undefined;
+  let sdkTooltip: string | undefined;
+
+  if (!hwIsRunning && cacheStatus && latestVivado?.status !== 'failed') {
+    if (cacheStatus.plan === 'full' && (synthStatus === 'success' || cacheStatus.hasBit)) {
+      synthStatus = 'stale';
+      pnrStatus = 'stale';
+      bitStatus = 'stale';
+      synthDetail = 'Stale';
+      pnrDetail = 'Stale';
+      bitDetail = 'Full';
+      synthTooltip = cacheStatus.reason;
+      pnrTooltip = cacheStatus.reason;
+      bitTooltip = cacheStatus.reason;
+    } else if (cacheStatus.plan === 'synth_impl' && (synthStatus === 'success' || cacheStatus.hasBit)) {
+      synthStatus = 'stale';
+      pnrStatus = 'stale';
+      bitStatus = 'stale';
+      synthDetail = 'RTL changed';
+      pnrDetail = 'Stale';
+      bitDetail = 'Stale';
+      synthTooltip = cacheStatus.reason;
+      pnrTooltip = cacheStatus.reason;
+      bitTooltip = cacheStatus.reason;
+    } else if (cacheStatus.plan === 'impl_only' && (pnrStatus === 'success' || cacheStatus.hasBit)) {
+      if (synthStatus === 'success') synthDetail = 'Reused';
+      pnrStatus = 'stale';
+      bitStatus = 'stale';
+      pnrDetail = 'XDC changed';
+      bitDetail = 'Stale';
+      synthTooltip = 'Synthesis checkpoint can be reused.';
+      pnrTooltip = cacheStatus.reason;
+      bitTooltip = cacheStatus.reason;
+    }
+  }
+
+  if (!sdkIsRunning && cacheStatus?.sdkStale && (sdkStatus === 'success' || cacheStatus.hasElf)) {
+    sdkStatus = 'stale';
+    sdkDetail = 'Stale';
+    sdkTooltip = cacheStatus.sdkReason;
+  }
+
+  let statusSummary: { label: string; tone: 'ok' | 'stale' | 'idle'; tooltip: string } | null = null;
+  if (!hwIsRunning && !sdkIsRunning && cacheStatus) {
+    if (cacheStatus.plan === 'full') {
+      statusSummary = {
+        label: 'Outdated · Full rebuild',
+        tone: 'stale',
+        tooltip: cacheStatus.reason,
+      };
+    } else if (cacheStatus.plan === 'synth_impl') {
+      statusSummary = {
+        label: 'Outdated · Synth + P&R',
+        tone: 'stale',
+        tooltip: cacheStatus.reason,
+      };
+    } else if (cacheStatus.plan === 'impl_only') {
+      statusSummary = {
+        label: 'Outdated · P&R only',
+        tone: 'stale',
+        tooltip: cacheStatus.reason,
+      };
+    } else if (cacheStatus.sdkStale) {
+      statusSummary = {
+        label: 'SDK outdated',
+        tone: 'stale',
+        tooltip: cacheStatus.sdkReason,
+      };
+    } else if (cacheStatus.plan === 'cached') {
+      statusSummary = {
+        label: 'Up to date (cached)',
+        tone: 'ok',
+        tooltip: cacheStatus.reason,
+      };
+    }
+  }
+
   const cacheModeLabel = hwCached
     ? 'HW: Cached'
     : hwIncremental
@@ -204,6 +295,7 @@ function deriveBuildPipeline(
         shortLabel: 'Synth',
         status: synthStatus,
         detail: synthDetail,
+        tooltip: synthTooltip,
         cached: hwCached && synthStatus === 'success',
       },
       {
@@ -212,6 +304,7 @@ function deriveBuildPipeline(
         shortLabel: 'P&R',
         status: pnrStatus,
         detail: pnrDetail,
+        tooltip: pnrTooltip,
         cached: (hwCached || hwIncremental) && pnrStatus === 'success',
       },
       {
@@ -220,6 +313,7 @@ function deriveBuildPipeline(
         shortLabel: 'Bit',
         status: bitStatus,
         detail: bitDetail,
+        tooltip: bitTooltip,
         cached: hwCached && bitStatus === 'success',
       },
       {
@@ -228,12 +322,14 @@ function deriveBuildPipeline(
         shortLabel: 'SDK',
         status: sdkStatus,
         detail: sdkDetail,
+        tooltip: sdkTooltip,
         cached: bspCached && sdkStatus === 'success',
       },
     ],
     hwBuildId: latestVivado?.id ?? null,
     sdkBuildId: latestVitis?.id ?? null,
     cacheModeLabel,
+    statusSummary,
   };
 }
 
@@ -351,6 +447,7 @@ export default function TerminalPanel({
   isRunning,
   builds = [],
   activeBuildStage = null,
+  cacheStatus = null,
   nodes,
   project,
   collapsed,
@@ -415,8 +512,8 @@ export default function TerminalPanel({
   }, [panelHeight]);
 
   const pipeline = useMemo(
-    () => deriveBuildPipeline(builds, activeBuildStage, logs),
-    [builds, activeBuildStage, logs]
+    () => deriveBuildPipeline(builds, activeBuildStage, logs, cacheStatus),
+    [builds, activeBuildStage, logs, cacheStatus]
   );
 
   const handleConnectionChange = useCallback(
@@ -638,6 +735,8 @@ export default function TerminalPanel({
                   className={`w-[7px] h-[7px] rounded-full inline-block ${
                     st.status === 'success'
                       ? 'bg-emerald-500'
+                      : st.status === 'stale'
+                      ? 'bg-amber-500'
                       : st.status === 'running'
                       ? 'bg-amber-500 animate-pulse'
                       : st.status === 'failed'
@@ -772,15 +871,20 @@ export default function TerminalPanel({
         {activeTab === 'build' && (
           <div className="flex flex-col min-h-full">
             {/* Compact Sticky Build Pipeline Bar (Synthesis -> P&R -> Bitstream -> SDK) */}
-            <div className="sticky top-0 z-10 px-3 py-1.5 bg-[#F8F9FB] border-b border-slate-200 flex items-center gap-1 overflow-x-auto">
+            <div className="sticky top-0 z-10 px-3 py-1.5 bg-[#F8F9FB] border-b border-slate-200 flex items-center justify-between gap-2 overflow-x-auto">
               <div className="flex items-center gap-1 shrink-0">
                 {pipeline.stages.map((st, idx) => (
                   <div key={st.key} className="flex items-center gap-1 shrink-0">
                     <div
-                      title={st.detail ? `${st.label} — ${st.detail}` : `${st.label} — Not built`}
+                      title={
+                        st.tooltip ||
+                        (st.detail ? `${st.label} — ${st.detail}` : `${st.label} — Not built`)
+                      }
                       className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded border text-[11px] leading-tight ${
                         st.status === 'success'
                           ? 'bg-emerald-50/80 border-emerald-200 text-emerald-900'
+                          : st.status === 'stale'
+                          ? 'bg-amber-50 border-amber-300 text-amber-900'
                           : st.status === 'running'
                           ? 'bg-[#FAF5D4] border-[#E5D35E] text-[#353004]'
                           : st.status === 'failed'
@@ -790,6 +894,8 @@ export default function TerminalPanel({
                     >
                       {st.status === 'success' ? (
                         <CheckmarkCircle16Filled className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                      ) : st.status === 'stale' ? (
+                        <Warning16Filled className="w-3.5 h-3.5 text-amber-500 shrink-0" />
                       ) : st.status === 'running' ? (
                         <Spinner size="extra-tiny" />
                       ) : st.status === 'failed' ? (
@@ -805,6 +911,8 @@ export default function TerminalPanel({
                               ? st.cached
                                 ? 'text-blue-700'
                                 : 'text-emerald-700'
+                              : st.status === 'stale'
+                              ? 'text-amber-700'
                               : st.status === 'running'
                               ? 'text-[#645905]'
                               : st.status === 'failed'
@@ -822,6 +930,18 @@ export default function TerminalPanel({
                   </div>
                 ))}
               </div>
+              {pipeline.statusSummary && (
+                <span
+                  title={pipeline.statusSummary.tooltip}
+                  className={`text-[10.5px] font-mono whitespace-nowrap shrink-0 px-2 py-0.5 rounded border ${
+                    pipeline.statusSummary.tone === 'stale'
+                      ? 'bg-amber-50 border-amber-200 text-amber-800'
+                      : 'bg-blue-50 border-blue-200 text-blue-700'
+                  }`}
+                >
+                  {pipeline.statusSummary.label}
+                </span>
+              )}
             </div>
 
             <div className="p-3 font-mono text-[11.5px] leading-[1.55] text-slate-800 space-y-0.5">

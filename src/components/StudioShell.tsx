@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Spinner } from '@fluentui/react-components';
 import {
+  ArrowSync16Regular,
   ArrowUpload16Regular,
   ChevronDown16Regular,
   Code16Regular,
@@ -37,6 +38,7 @@ interface StudioShellProps {
   onCloseProjectMenu: () => void;
   onSelectProject: (projectId: number) => void;
   onUploadBitHwh?: () => void;
+  onForceRebuildVivado?: () => void;
   onBuildSdk?: () => void;
   onFlashTarget?: () => void;
   onDeployRun?: () => void;
@@ -63,6 +65,7 @@ export default function StudioShell({
   onCloseProjectMenu,
   onSelectProject,
   onUploadBitHwh,
+  onForceRebuildVivado,
   onBuildSdk,
   onFlashTarget,
   onDeployRun,
@@ -298,7 +301,7 @@ export default function StudioShell({
               <span>{activeBuildStage === 'vitis' ? 'Building SDK...' : 'Build (C/C++ SDK)'}</span>
             </button>
           )}
-          {(onDeployRun || onFlashTarget || onUploadBitHwh) && (
+          {(onDeployRun || onFlashTarget || onUploadBitHwh || onForceRebuildVivado) && (
             <div ref={deployMenuRef} className="relative inline-flex items-stretch shrink-0">
               <button
                 type="button"
@@ -350,7 +353,7 @@ export default function StudioShell({
                 </span>
               </button>
 
-              {(onFlashTarget || onUploadBitHwh) && (
+              {(onFlashTarget || onUploadBitHwh || onForceRebuildVivado) && (
                 <button
                   type="button"
                   disabled={isBuildRunning}
@@ -358,7 +361,7 @@ export default function StudioShell({
                   aria-haspopup="menu"
                   aria-expanded={deployMenuOpen}
                   onClick={() => setDeployMenuOpen((o) => !o)}
-                  title="More actions: Program PL, Upload .bit/.hwh"
+                  title="More actions: Program PL, Upload .bit/.hwh, Rebuild Bitstream (Full)"
                   className="inline-flex items-center justify-center h-[28px] w-[24px] rounded-r transition-colors"
                   style={{
                     backgroundColor: deployMenuOpen ? '#353004' : '#1F1B06',
@@ -431,6 +434,31 @@ export default function StudioShell({
                         </div>
                         <div className="text-[10.5px] text-slate-500 leading-tight mt-0.5">
                           Import prebuilt bitstream / handoff
+                        </div>
+                      </div>
+                    </button>
+                  )}
+                  {onForceRebuildVivado && (onUploadBitHwh || onFlashTarget) && (
+                    <div className="my-1 border-t border-slate-100" />
+                  )}
+                  {onForceRebuildVivado && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setDeployMenuOpen(false);
+                        onForceRebuildVivado();
+                      }}
+                      title="Bypass all Vivado caches and run full synthesis, place & route, and bitstream generation from scratch"
+                      className="w-full px-3 py-1.5 text-left hover:bg-[#FAF5D4]/70 flex items-start gap-2.5 transition-colors"
+                    >
+                      <ArrowSync16Regular className="w-4 h-4 text-[#494107] mt-0.5 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-[12px] font-semibold text-slate-900 leading-tight">
+                          Rebuild Bitstream (Full)
+                        </div>
+                        <div className="text-[10.5px] text-slate-500 leading-tight mt-0.5">
+                          Ignore cache &amp; rebuild PL from scratch
                         </div>
                       </div>
                     </button>

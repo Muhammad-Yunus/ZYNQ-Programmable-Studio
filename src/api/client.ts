@@ -62,7 +62,11 @@ export const api = {
       >
     >
   ) =>
-    jsonFetch<{ project: ProjectRecord; codegen: CodegenBundle }>(`/api/projects/${id}`, {
+    jsonFetch<{
+      project: ProjectRecord;
+      codegen: CodegenBundle;
+      cacheStatus?: import('../shared/types').BuildCacheStatus;
+    }>(`/api/projects/${id}`, {
       method: 'PATCH',
       body: JSON.stringify(payload),
     }),
@@ -73,13 +77,21 @@ export const api = {
     }),
 
   saveGraph: (id: number, nodes: SchematicNode[], edges: SchematicEdge[]) =>
-    jsonFetch<{ ok: boolean; codegen: CodegenBundle }>(`/api/projects/${id}/graph`, {
+    jsonFetch<{
+      ok: boolean;
+      codegen: CodegenBundle;
+      cacheStatus?: import('../shared/types').BuildCacheStatus;
+    }>(`/api/projects/${id}/graph`, {
       method: 'PUT',
       body: JSON.stringify({ nodes, edges }),
     }),
 
   savePins: (id: number, pins: PinMapping[]) =>
-    jsonFetch<{ pins: PinMapping[]; codegen: CodegenBundle }>(`/api/projects/${id}/pins`, {
+    jsonFetch<{
+      pins: PinMapping[];
+      codegen: CodegenBundle;
+      cacheStatus?: import('../shared/types').BuildCacheStatus;
+    }>(`/api/projects/${id}/pins`, {
       method: 'PUT',
       body: JSON.stringify({ pins }),
     }),
@@ -90,6 +102,7 @@ export const api = {
       nodes: SchematicNode[];
       project?: ProjectRecord;
       codegen: CodegenBundle;
+      cacheStatus?: import('../shared/types').BuildCacheStatus;
       savedArtifactPath?: string | null;
       detectedModules: string[];
     }>(`/api/projects/${id}/import-hwh`, {
@@ -97,9 +110,10 @@ export const api = {
       body: JSON.stringify({ filename, content, base64Content }),
     }),
 
-  triggerVivadoBuild: (id: number) =>
+  triggerVivadoBuild: (id: number, options?: { forceRebuild?: boolean }) =>
     jsonFetch<{ buildId: number; build: BuildRunRecord }>(`/api/projects/${id}/build/vivado`, {
       method: 'POST',
+      body: JSON.stringify({ forceRebuild: Boolean(options?.forceRebuild) }),
     }),
 
   triggerVitisBuild: (id: number) =>

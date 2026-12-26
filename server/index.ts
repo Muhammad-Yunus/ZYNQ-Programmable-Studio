@@ -19,8 +19,10 @@ import {
   serverLog,
 } from './logger';
 import {
+  computeProjectCacheStatus,
   getDefaultToolchainMode,
   getLocalToolchainStatus,
+  invalidateVivadoCacheFiles,
   runRealFlashTarget,
   runRealVitisBuild,
   runRealVivadoBuild,
@@ -511,6 +513,7 @@ apiRouter.get('/projects/:id', (req, res) => {
     .all();
 
   const codegen = generateAllCode(project, nodes, edges, pins);
+  const cacheStatus = computeProjectCacheStatus(id, project, codegen);
 
   res.json({
     project,
@@ -519,6 +522,7 @@ apiRouter.get('/projects/:id', (req, res) => {
     pins,
     builds,
     codegen,
+    cacheStatus,
   });
 });
 
@@ -580,9 +584,11 @@ apiRouter.patch('/projects/:id', (req, res) => {
   const edges = sanitizeEdges(rawEdges);
   const pins = db.select().from(pinMappings).where(eq(pinMappings.projectId, id)).all() as PinMapping[];
 
+  const codegen = generateAllCode(updated, nodes, edges, pins);
   res.json({
     project: updated,
-    codegen: generateAllCode(updated, nodes, edges, pins),
+    codegen,
+    cacheStatus: computeProjectCacheStatus(id, updated, codegen),
   });
 });
 
@@ -681,7 +687,11 @@ apiRouter.put('/projects/:id/graph', (req, res) => {
     nets: edges.length,
   });
 
-  res.json({ ok: true, codegen });
+  res.json({
+    ok: true,
+    codegen,
+    cacheStatus: computeProjectCacheStatus(id, project, codegen),
+  });
 });
 
 apiRouter.put('/projects/:id/pins', (req, res) => {
@@ -757,7 +767,11 @@ apiRouter.put('/projects/:id/pins', (req, res) => {
     projectId: id,
     pins: updatedPins.length,
   });
-  res.json({ pins: updatedPins, codegen });
+  res.json({
+    pins: updatedPins,
+    codegen,
+    cacheStatus: computeProjectCacheStatus(id, project, codegen),
+  });
 });
 
 apiRouter.get('/projects/:id/codegen', (req, res) => {
@@ -933,6 +947,7 @@ apiRouter.post('/projects/:id/import-hwh', (req, res) => {
 
   let latestProject = project;
   if (isBit) {
+    invalidateVivadoCacheFiles(id);
     latestProject = db
       .update(projects)
       .set({ status: 'bitstream_ready', updatedAt: new Date().toISOString() })
@@ -956,6 +971,7 @@ apiRouter.post('/projects/:id/import-hwh', (req, res) => {
     nodes: nextNodes,
     project: latestProject,
     codegen,
+    cacheStatus: computeProjectCacheStatus(id, latestProject, codegen),
     savedArtifactPath,
     detectedModules: detectedModules.slice(0, 12),
   });
@@ -981,7 +997,10 @@ apiRouter.post('/projects/:id/build/vivado', (req, res) => {
     return;
   }
 
-  const initialLog = `[INFO] Vivado Bitstream build queued for ${project.name} (${project.toolchainMode} mode) — generating workspace files & running preflight checks...`;
+  const forceRebuild = Boolean(req.body?.forceRebuild);
+  const initialLog = forceRebuild
+    ? `[INFO] Vivado Full Rebuild queued for ${project.name} (${project.toolchainMode} mode) — bypassing cache & regenerating from scratch...`
+    : `[INFO] Vivado Bitstream build queued for ${project.name} (${project.toolchainMode} mode) — generating workspace files & running preflight checks...`;
   const run = db
     .insert(buildRuns)
     .values({
@@ -997,8 +1016,10 @@ apiRouter.post('/projects/:id/build/vivado', (req, res) => {
   try {
     createProjectSnapshot(
       id,
-      `Auto: Before Vivado Build #${run.id}`,
-      'Automatic snapshot captured when starting Vivado bitstream synthesis.',
+      `Auto: Before Vivado Build #${run.id}${forceRebuild ? ' (Full)' : ''}`,
+      forceRebuild
+        ? 'Automatic snapshot captured when starting forced full Vivado rebuild.'
+        : 'Automatic snapshot captured when starting Vivado bitstream synthesis.',
       'auto_vivado',
       getTraceId(req)
     );
@@ -1010,12 +1031,13 @@ apiRouter.post('/projects/:id/build/vivado', (req, res) => {
     traceId: getTraceId(req),
     projectId: id,
     mode: project.toolchainMode,
+    forceRebuild,
   });
   setTimeout(() => {
     const job =
       project.toolchainMode === 'real'
-        ? runRealVivadoBuild(run.id, id)
-        : runMockVivadoBuild(run.id, id);
+        ? runRealVivadoBuild(run.id, id, { forceRebuild })
+        : runMockVivadoBuild(run.id, id, { forceRebuild });
     job.catch((err: unknown) => {
       serverLog('ERROR', 'BUILD', `Uncaught error in Vivado build #${run.id}: ${(err as Error).message}`, {
         projectId: id,
@@ -1411,6 +1433,7 @@ apiRouter.post('/projects/:id/versions/:versionId/restore', (req, res) => {
     edges: parsedEdges,
     pins: restoredPins,
     codegen,
+    cacheStatus: computeProjectCacheStatus(id, updatedProject, codegen),
   });
 });
 
