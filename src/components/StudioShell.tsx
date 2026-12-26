@@ -222,14 +222,14 @@ export default function StudioShell({
 
         {/* Center: View Mode Segmented Tabs (Canvas / Studio page only) */}
         {onChangeViewMode && (
-          <div className="flex items-center h-[28px] bg-[#DEC94A] border border-[#BFA90C] rounded-md p-[1px] shrink-0">
+          <div className="inline-flex items-stretch h-[28px] bg-white border border-[#9E8D03] rounded-md overflow-hidden divide-x divide-[#DFD27A] shrink-0 shadow-2xs">
             <button
               type="button"
               onClick={() => onChangeViewMode('graph')}
-              className={`inline-flex items-center gap-1.5 h-[24px] px-2.5 rounded text-[12px] font-medium transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center justify-center gap-1.5 h-full px-3 text-[12px] transition-colors whitespace-nowrap ${
                 viewMode === 'graph'
-                  ? 'bg-white text-[#1F1B06] font-semibold shadow-2xs'
-                  : 'text-[#353004] hover:bg-[#FAF5D4]/60'
+                  ? 'bg-[#1F1B06] text-[#FAF5D4] font-semibold'
+                  : 'bg-white text-[#1F1B06] font-medium hover:bg-[#FAF5D4]/70'
               }`}
             >
               <Flow16Regular className="w-4 h-4 shrink-0" />
@@ -238,10 +238,10 @@ export default function StudioShell({
             <button
               type="button"
               onClick={() => onChangeViewMode('split')}
-              className={`inline-flex items-center gap-1.5 h-[24px] px-2.5 rounded text-[12px] font-medium transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center justify-center gap-1.5 h-full px-3 text-[12px] transition-colors whitespace-nowrap ${
                 viewMode === 'split'
-                  ? 'bg-white text-[#1F1B06] font-semibold shadow-2xs'
-                  : 'text-[#353004] hover:bg-[#FAF5D4]/60'
+                  ? 'bg-[#1F1B06] text-[#FAF5D4] font-semibold'
+                  : 'bg-white text-[#1F1B06] font-medium hover:bg-[#FAF5D4]/70'
               }`}
             >
               <LayoutColumnTwo16Regular className="w-4 h-4 shrink-0" />
@@ -250,10 +250,10 @@ export default function StudioShell({
             <button
               type="button"
               onClick={() => onChangeViewMode('code')}
-              className={`inline-flex items-center gap-1.5 h-[24px] px-2.5 rounded text-[12px] font-medium transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center justify-center gap-1.5 h-full px-3 text-[12px] transition-colors whitespace-nowrap ${
                 viewMode === 'code'
-                  ? 'bg-white text-[#1F1B06] font-semibold shadow-2xs'
-                  : 'text-[#353004] hover:bg-[#FAF5D4]/60'
+                  ? 'bg-[#1F1B06] text-[#FAF5D4] font-semibold'
+                  : 'bg-white text-[#1F1B06] font-medium hover:bg-[#FAF5D4]/70'
               }`}
             >
               <Code16Regular className="w-4 h-4 shrink-0" />
