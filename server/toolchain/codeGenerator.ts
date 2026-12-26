@@ -945,13 +945,15 @@ catch { set_property CONFIG.M_DATA_Has_TREADY {true} [get_bd_cells ${inst}] }`;
     case 'fft_pl_ip': {
       // Cap at 8192-pt so pipelined_streaming_io fits inside Zynq-7010's 60 BRAM36k blocks
       const xfftLen = clampPow2(cfg.fftSize, 8, 8192, 2048);
-      return `# [PL] Xilinx Pipelined FFT (${node.label}, ${xfftLen}-pt)
+      return `# [PL] Xilinx Pipelined FFT (${node.label}, ${xfftLen}-pt, Scaled Forward FFT)
 create_bd_cell -type ip -vlnv ${vlnv} ${inst}
 set_property -dict [list \\
   CONFIG.transform_length {${xfftLen}} \\
   CONFIG.implementation_options {pipelined_streaming_io} \\
   CONFIG.input_width {16} \\
   CONFIG.phase_factor_width {16} \\
+  CONFIG.scaling_options {scaled} \\
+  CONFIG.rounding_modes {convergent_rounding} \\
   CONFIG.aresetn {true} \\
 ] [get_bd_cells ${inst}]`;
     }
@@ -1540,19 +1542,32 @@ export function generateVivadoTcl(
     } else if (plNode.type === 'ila_probe' && !ilaNodesWithAxiStream.has(plNode.id)) {
       dynamicWireLines.push(`safe_connect_net processing_system7_0/FCLK_RESET0_N ${inst}/probe0`);
     } else if (plNode.type === 'fft_pl_ip') {
-      // xfft:9.1 requires S_AXIS_CONFIG valid/data tied cleanly to prevent [BD 41-759]
+      // xfft:9.1 requires S_AXIS_CONFIG valid=1 and FWD_INV bit[0]=1 (Forward FFT),
+      // plus conservative PG109 SCALE_SCH bits above bit[0] to prevent overflow into CORDIC.
+      const xfftLen = clampPow2(plNode.config?.fftSize, 8, 8192, 2048);
+      const log2N = Math.round(Math.log2(xfftLen));
+      const pairs = Math.ceil(log2N / 2);
+      const oddTopStage = log2N % 2 === 1;
+      let scaleSch = 0;
+      for (let p = 0; p < pairs; p++) {
+        const shift = p === pairs - 1 && oddTopStage ? 1 : p === 0 ? 3 : 2;
+        scaleSch |= (shift & 0x3) << (p * 2);
+      }
+      const cfgVal = (scaleSch << 1) | 1; // bit[0] = FWD_INV = 1 (Forward FFT)
+      const cfgHex = `0x${cfgVal.toString(16)}`;
       const tag = ++constIdx;
       const cfgVld = `c_fft${tag}_cv`;
       const cfgDat = `c_fft${tag}_cd`;
       dynamicWireLines.push(
+        `# xfft:9.1 Forward FFT (${xfftLen}-pt): FWD_INV=1, SCALE_SCH=0x${scaleSch.toString(16)} -> ${cfgHex}`,
         `create_bd_cell -type ip -vlnv xilinx.com:ip:xlconstant:1.1 ${cfgVld}`,
-        `set_property -dict [list CONFIG.CONST_WIDTH {1} CONFIG.CONST_VAL {0}] [get_bd_cells ${cfgVld}]`,
+        `set_property -dict [list CONFIG.CONST_WIDTH {1} CONFIG.CONST_VAL {1}] [get_bd_cells ${cfgVld}]`,
         `safe_connect_net ${cfgVld}/dout ${inst}/s_axis_config_tvalid`,
         `set ${inst}_cfg_pin [get_bd_pins -quiet ${inst}/s_axis_config_tdata]`,
         `if {$${inst}_cfg_pin ne ""} {`,
         `    set ${inst}_cfg_w [expr {[get_property LEFT $${inst}_cfg_pin] - [get_property RIGHT $${inst}_cfg_pin] + 1}]`,
         `    create_bd_cell -type ip -vlnv xilinx.com:ip:xlconstant:1.1 ${cfgDat}`,
-        `    set_property -dict [list CONFIG.CONST_WIDTH $${inst}_cfg_w CONFIG.CONST_VAL {0}] [get_bd_cells ${cfgDat}]`,
+        `    set_property -dict [list CONFIG.CONST_WIDTH $${inst}_cfg_w CONFIG.CONST_VAL {${cfgHex}}] [get_bd_cells ${cfgDat}]`,
         `    connect_bd_net [get_bd_pins ${cfgDat}/dout] $${inst}_cfg_pin`,
         `}`
       );
@@ -2050,8 +2065,7 @@ ${irqAckLines.length > 0 ? irqAckLines.join('\n') : '    /* No explicit PL level
 }
 
 void vZynqFlow_WorkerTask(void *pvParameters) {
-    static float work_buf[FFT_SIZE];
-    (void)pvParameters;
+${fftNode || !plFftNode ? '    static float work_buf[FFT_SIZE];\n' : ''}    (void)pvParameters;
 
     // Register PL->PS IRQ handler inside FreeRTOS task context so vTaskStartScheduler()
     // GIC setup does not overwrite our IRQ_F2P handler registration.

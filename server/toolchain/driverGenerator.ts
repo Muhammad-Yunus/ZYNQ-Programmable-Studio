@@ -561,6 +561,8 @@ void ${inst}_Step(void) {
 #include "xparameters.h"
 #include "netif/xadapter.h"
 #include "lwip/init.h"
+#include "lwip/err.h"
+#include "lwip/tcpip.h"
 #include "lwip/inet.h"
 #include "lwip/ip_addr.h"
 #include "lwip/netif.h"
@@ -685,6 +687,11 @@ static void v${inst}_TcpServerTask(void *pvParameters) {
     }
 }
 
+static void v${inst}_TcpipInitDone(void *arg) {
+    sys_sem_t *sem = (sys_sem_t *)arg;
+    sys_sem_signal(sem);
+}
+
 static void v${inst}_NetworkThread(void *pvParameters) {
     (void)pvParameters;
     unsigned char macAddr[6] = { 0x00, 0x0A, 0x35, 0x42, 0x05, 0x10 };
@@ -694,7 +701,17 @@ static void v${inst}_NetworkThread(void *pvParameters) {
     IP4_ADDR(&nm,     ${netmask[0]}, ${netmask[1]}, ${netmask[2]}, ${netmask[3]});
     IP4_ADDR(&gw,     ${gateway[0]}, ${gateway[1]}, ${gateway[2]}, ${gateway[3]});
 
-    lwip_init();
+    /* FreeRTOS SOCKET_API requires tcpip_init() so tcpip_thread & mailbox start */
+    sys_sem_t xTcpipDoneSem;
+    if (sys_sem_new(&xTcpipDoneSem, 0) != ERR_OK) {
+        xil_printf("[${inst}] ERROR: sys_sem_new() failed for tcpip_init\\r\\n");
+        vTaskDelete(NULL);
+        return;
+    }
+    tcpip_init(v${inst}_TcpipInitDone, &xTcpipDoneSem);
+    sys_arch_sem_wait(&xTcpipDoneSem, 0);
+    sys_sem_free(&xTcpipDoneSem);
+
 #if ${upper}_USE_DHCP && LWIP_DHCP
     ip4_addr_t zeroIp;
     IP4_ADDR(&zeroIp, 0, 0, 0, 0);

@@ -1522,10 +1522,20 @@ export async function runRealVitisBuild(buildId: number, projectId: number) {
 
       if (!includeDir || !libDir) return null;
       const libs = ['xil', 'freertos'];
-      for (const optLib of ['lwip220', 'lwip211', 'xilffs']) {
+      for (const optLib of ['lwip4', 'lwip220', 'lwip211', 'xilffs']) {
         if (fs.existsSync(path.join(libDir, `lib${optLib}.a`))) {
           libs.push(optLib);
         }
+      }
+      try {
+        for (const entry of fs.readdirSync(libDir)) {
+          const match = /^lib(lwip[^./\\]+)\.a$/i.exec(entry);
+          if (match && !libs.includes(match[1]) && match[1].toLowerCase() !== 'lwip6') {
+            libs.push(match[1]);
+          }
+        }
+      } catch {
+        // ignore optional directory scan errors
       }
       return { includeDir, libDir, libs };
     };
