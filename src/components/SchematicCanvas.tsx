@@ -61,6 +61,10 @@ interface SchematicCanvasProps {
   isRunning?: boolean;
   isBusy?: boolean;
   onProbeSignal?: (label: string) => void;
+  onProbeNode?: (node: SchematicNode) => void;
+  blockHealthMap?: Record<string, import('../shared/types').DebugBlockHealth>;
+  breakpointNodeIds?: string[];
+  haltedNodeId?: string | null;
 }
 
 const HEADER_TONE_STYLES: Record<
@@ -981,6 +985,10 @@ export default function SchematicCanvas({
   isRunning = false,
   isBusy = false,
   onProbeSignal,
+  onProbeNode,
+  blockHealthMap,
+  breakpointNodeIds = [],
+  haltedNodeId = null,
 }: SchematicCanvasProps) {
   const bundleByNodeId = useMemo(
     () => new Map(blockBundles.map((b) => [b.nodeId, b])),
@@ -1276,6 +1284,7 @@ export default function SchematicCanvas({
 
     if (toolMode === 'probe') {
       onProbeSignal?.(`${node.label} (${node.config?.baseAddress || node.config?.pinAssignment || 'Active'})`);
+      onProbeNode?.(node);
       return;
     }
 
@@ -1728,6 +1737,10 @@ export default function SchematicCanvas({
           const h = getNodeHeight(node);
           const w = node.width || NODE_WIDTH;
 
+          const health = blockHealthMap?.[node.id];
+          const hasBp = breakpointNodeIds.includes(node.id);
+          const isHaltedHere = haltedNodeId === node.id;
+
           return (
             <div
               key={node.id}
@@ -1743,12 +1756,16 @@ export default function SchematicCanvas({
                 top: node.y,
                 width: w,
                 height: h,
-                borderColor: isSelected ? '#0F172A' : tone.border,
-                borderWidth: borderW,
+                borderColor: isHaltedHere ? '#DC2626' : isSelected ? '#0F172A' : tone.border,
+                borderWidth: isHaltedHere ? 2.5 : borderW,
               }}
-              className="bg-white rounded-md shadow-[0_2px_6px_rgba(15,23,42,0.06)] transition-shadow hover:shadow-[0_4px_10px_rgba(15,23,42,0.1)] flex flex-col"
+              className={`bg-white rounded-md transition-shadow hover:shadow-[0_4px_10px_rgba(15,23,42,0.1)] flex flex-col ${
+                isHaltedHere
+                  ? 'shadow-[0_0_0_3px_rgba(220,38,38,0.25)]'
+                  : 'shadow-[0_2px_6px_rgba(15,23,42,0.06)]'
+              }`}
             >
-              {/* Pastel Header with Domain Marker (PL vs PS) */}
+              {/* Pastel Header with Domain Marker (PL vs PS) + Optional Live Debug Status */}
               <div
                 style={{
                   backgroundColor: tone.headerBg,
@@ -1757,23 +1774,47 @@ export default function SchematicCanvas({
                 }}
                 className="shrink-0 px-2 flex items-center justify-between gap-1 rounded-t-[4px] border-b"
               >
-                <span className="text-[11.5px] font-semibold text-slate-900 truncate">
-                  {node.label}
-                </span>
-                <span
-                  title={
-                    domain === 'pl'
-                      ? 'PL Block: Hardware Verilog/IP + Vitis C Driver'
-                      : 'PS Software Task (ARM Cortex-A9 FreeRTOS)'
-                  }
-                  className={`shrink-0 px-1 py-[1px] rounded-xs text-[9px] font-mono font-bold leading-none border ${
-                    domain === 'pl'
-                      ? 'bg-amber-50/90 text-amber-900 border-amber-400/80'
-                      : 'bg-slate-900 text-white border-slate-900'
-                  }`}
-                >
-                  {domain.toUpperCase()}
-                </span>
+                <div className="flex items-center gap-1 min-w-0">
+                  {hasBp && (
+                    <span
+                      title="Active Hardware Breakpoint"
+                      className="w-2.5 h-2.5 rounded-full bg-red-600 border border-white shadow-xs shrink-0"
+                    />
+                  )}
+                  <span className="text-[11.5px] font-semibold text-slate-900 truncate">
+                    {node.label}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  {health && health.state !== 'unknown' && (
+                    <span
+                      title={health.detail || health.badge}
+                      className={`px-1 py-[1px] rounded-xs text-[8.5px] font-mono font-bold leading-none border ${
+                        health.state === 'ok'
+                          ? 'bg-emerald-600 text-white border-emerald-700'
+                          : health.state === 'fault'
+                          ? 'bg-red-600 text-white border-red-700'
+                          : 'bg-amber-500 text-white border-amber-600'
+                      }`}
+                    >
+                      {health.badge || health.state.toUpperCase()}
+                    </span>
+                  )}
+                  <span
+                    title={
+                      domain === 'pl'
+                        ? 'PL Block: Hardware Verilog/IP + Vitis C Driver'
+                        : 'PS Software Task (ARM Cortex-A9 FreeRTOS)'
+                    }
+                    className={`shrink-0 px-1 py-[1px] rounded-xs text-[9px] font-mono font-bold leading-none border ${
+                      domain === 'pl'
+                        ? 'bg-amber-50/90 text-amber-900 border-amber-400/80'
+                        : 'bg-slate-900 text-white border-slate-900'
+                    }`}
+                  >
+                    {domain.toUpperCase()}
+                  </span>
+                </div>
               </div>
 
               {/* Body */}

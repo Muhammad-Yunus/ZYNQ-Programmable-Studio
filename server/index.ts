@@ -29,8 +29,17 @@ import {
   scanJtagProbes,
   verifyLiveToolchain,
 } from './toolchain/realToolchainRunner';
+import {
+  getDebugSymbols,
+  getIlaInfo,
+  runDebugControl,
+  runDebugDiagnose,
+  runDebugProbe,
+  runIlaCapture,
+} from './toolchain/debugRunner';
 import { getBlockLibraryItem, getNodeDomain } from '../src/shared/blockTemplates';
 import type {
+  DebugControlAction,
   PinMapping,
   ProjectRecord,
   ProjectVersionRecord,
@@ -1515,4 +1524,174 @@ apiRouter.get('/builds/:buildId/stream', (req, res) => {
 
   buildBus.on(`build:${buildId}`, onEvent);
   req.on('close', cleanup);
+});
+
+// ==================== VISUAL PL + PS DEBUGGER & ILA ROUTES ====================
+
+function loadDebugProjectContext(id: number): { project: ProjectRecord; nodes: SchematicNode[] } | null {
+  const project = db.select().from(projects).where(eq(projects.id, id)).get() as ProjectRecord | undefined;
+  if (!project) return null;
+  const graphRow = db.select().from(projectGraphs).where(eq(projectGraphs.projectId, id)).get();
+  const { items: rawNodes } = safeParseJsonArray<unknown>(graphRow?.nodesJson, 'DEBUG nodesJson', { projectId: id });
+  return { project, nodes: sanitizeNodes(rawNodes) };
+}
+
+apiRouter.post('/projects/:id/debug/diagnose', async (req, res) => {
+  const id = parseIdParam(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Invalid project ID' });
+    return;
+  }
+  const active = findRunningBuild(id);
+  if (active && active.stage === 'flash_target') {
+    res.status(409).json({ error: `Cannot diagnose while flash #${active.id} is actively using JTAG.` });
+    return;
+  }
+  const ctx = loadDebugProjectContext(id);
+  if (!ctx) {
+    res.status(404).json({ error: 'Project not found' });
+    return;
+  }
+  try {
+    const result = await runDebugDiagnose(id, ctx.project, ctx.nodes);
+    serverLog(result.ok ? 'INFO' : 'WARN', 'DEBUG', `Diagnose completed for project #${id} (cpu=${result.cpuState})`, {
+      traceId: getTraceId(req),
+      projectId: id,
+    });
+    res.json(result);
+  } catch (err) {
+    serverLog('ERROR', 'DEBUG', `Diagnose failed: ${(err as Error).message}`, { projectId: id, traceId: getTraceId(req) });
+    res.status(500).json({ error: `Debug diagnose error: ${(err as Error).message}` });
+  }
+});
+
+apiRouter.post('/projects/:id/debug/probe', async (req, res) => {
+  const id = parseIdParam(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Invalid project ID' });
+    return;
+  }
+  const active = findRunningBuild(id);
+  if (active && active.stage === 'flash_target') {
+    res.status(409).json({ error: `Cannot probe while flash #${active.id} is actively using JTAG.` });
+    return;
+  }
+  const ctx = loadDebugProjectContext(id);
+  if (!ctx) {
+    res.status(404).json({ error: 'Project not found' });
+    return;
+  }
+  try {
+    const result = await runDebugProbe(id, ctx.project, ctx.nodes, {
+      nodeId: typeof req.body?.nodeId === 'string' ? req.body.nodeId : undefined,
+      address: typeof req.body?.address === 'string' ? req.body.address : undefined,
+      wordCount: typeof req.body?.wordCount === 'number' ? req.body.wordCount : undefined,
+    });
+    res.json(result);
+  } catch (err) {
+    serverLog('ERROR', 'DEBUG', `Probe failed: ${(err as Error).message}`, { projectId: id, traceId: getTraceId(req) });
+    res.status(500).json({ error: `Debug probe error: ${(err as Error).message}` });
+  }
+});
+
+apiRouter.get('/projects/:id/debug/symbols', async (req, res) => {
+  const id = parseIdParam(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Invalid project ID' });
+    return;
+  }
+  const ctx = loadDebugProjectContext(id);
+  if (!ctx) {
+    res.status(404).json({ error: 'Project not found' });
+    return;
+  }
+  try {
+    res.json(await getDebugSymbols(id, ctx.project, ctx.nodes));
+  } catch (err) {
+    res.status(500).json({ error: `Failed to read ELF symbols: ${(err as Error).message}` });
+  }
+});
+
+apiRouter.post('/projects/:id/debug/control', async (req, res) => {
+  const id = parseIdParam(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Invalid project ID' });
+    return;
+  }
+  const allowedActions: DebugControlAction[] = [
+    'pause',
+    'continue',
+    'step_block',
+    'reset_run',
+    'set_breakpoints',
+    'clear_breakpoints',
+  ];
+  const action = req.body?.action as DebugControlAction;
+  if (!allowedActions.includes(action)) {
+    res.status(400).json({ error: 'Invalid debug control action.' });
+    return;
+  }
+  const active = findRunningBuild(id);
+  if (active && active.stage === 'flash_target') {
+    res.status(409).json({ error: `Cannot control CPU while flash #${active.id} is actively using JTAG.` });
+    return;
+  }
+  const ctx = loadDebugProjectContext(id);
+  if (!ctx) {
+    res.status(404).json({ error: 'Project not found' });
+    return;
+  }
+  try {
+    const result = await runDebugControl(id, ctx.project, ctx.nodes, action, {
+      symbol: typeof req.body?.symbol === 'string' ? req.body.symbol : undefined,
+      breakpoints: Array.isArray(req.body?.breakpoints) ? req.body.breakpoints.map(String) : undefined,
+    });
+    res.json(result);
+  } catch (err) {
+    serverLog('ERROR', 'DEBUG', `Control ${action} failed: ${(err as Error).message}`, { projectId: id });
+    res.status(500).json({ error: `Debug control error: ${(err as Error).message}` });
+  }
+});
+
+apiRouter.get('/projects/:id/debug/ila/info', (req, res) => {
+  const id = parseIdParam(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Invalid project ID' });
+    return;
+  }
+  const ctx = loadDebugProjectContext(id);
+  if (!ctx) {
+    res.status(404).json({ error: 'Project not found' });
+    return;
+  }
+  res.json(getIlaInfo(id, ctx.project, ctx.nodes));
+});
+
+apiRouter.post('/projects/:id/debug/ila/capture', async (req, res) => {
+  const id = parseIdParam(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Invalid project ID' });
+    return;
+  }
+  const active = findRunningBuild(id);
+  if (active && (active.stage === 'flash_target' || active.stage === 'vivado_bitstream')) {
+    res.status(409).json({ error: `Cannot capture ILA while build #${active.id} (${active.stage}) is running.` });
+    return;
+  }
+  const ctx = loadDebugProjectContext(id);
+  if (!ctx) {
+    res.status(404).json({ error: 'Project not found' });
+    return;
+  }
+  try {
+    const result = await runIlaCapture(id, ctx.project, {
+      triggerProbe: typeof req.body?.triggerProbe === 'string' ? req.body.triggerProbe : undefined,
+      operator: typeof req.body?.operator === 'string' ? req.body.operator : undefined,
+      triggerValue: typeof req.body?.triggerValue === 'string' ? req.body.triggerValue : undefined,
+    });
+    res.json(result);
+  } catch (err) {
+    serverLog('ERROR', 'DEBUG_ILA', `ILA capture failed: ${(err as Error).message}`, { projectId: id });
+    res.status(500).json({ error: `ILA capture error: ${(err as Error).message}` });
+  }
 });

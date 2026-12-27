@@ -692,6 +692,11 @@ static void v${inst}_TcpipInitDone(void *arg) {
     sys_sem_signal(sem);
 }
 
+extern void vZynqDbgStage(uint32_t stage, uint32_t err_code) __attribute__((weak));
+extern void vZynqDbgLog(const char *msg) __attribute__((weak));
+static void v${inst}_DbgStage(uint32_t s, uint32_t e) { if (vZynqDbgStage) vZynqDbgStage(s, e); }
+static void v${inst}_DbgLog(const char *m) { if (vZynqDbgLog) vZynqDbgLog(m); }
+
 static void v${inst}_NetworkThread(void *pvParameters) {
     (void)pvParameters;
     unsigned char macAddr[6] = { 0x00, 0x0A, 0x35, 0x42, 0x05, 0x10 };
@@ -702,9 +707,13 @@ static void v${inst}_NetworkThread(void *pvParameters) {
     IP4_ADDR(&gw,     ${gateway[0]}, ${gateway[1]}, ${gateway[2]}, ${gateway[3]});
 
     /* FreeRTOS SOCKET_API requires tcpip_init() so tcpip_thread & mailbox start */
+    v${inst}_DbgStage(0x41U, 0U);
+    v${inst}_DbgLog("[${inst}] Calling tcpip_init()...\\r\\n");
     xil_printf("[${inst}] Calling tcpip_init()...\\r\\n");
     sys_sem_t xTcpipDoneSem;
     if (sys_sem_new(&xTcpipDoneSem, 0) != ERR_OK) {
+        v${inst}_DbgStage(0xE4U, 1U);
+        v${inst}_DbgLog("[${inst}] ERROR: sys_sem_new failed\\r\\n");
         xil_printf("[${inst}] ERROR: sys_sem_new() failed for tcpip_init\\r\\n");
         vTaskDelete(NULL);
         return;
@@ -712,6 +721,8 @@ static void v${inst}_NetworkThread(void *pvParameters) {
     tcpip_init(v${inst}_TcpipInitDone, &xTcpipDoneSem);
     sys_arch_sem_wait(&xTcpipDoneSem, 0);
     sys_sem_free(&xTcpipDoneSem);
+    v${inst}_DbgStage(0x42U, 0U);
+    v${inst}_DbgLog("[${inst}] tcpip_init ready; calling xemac_add()...\\r\\n");
     xil_printf("[${inst}] tcpip_init() ready; calling xemac_add(0x%08lx)...\\r\\n",
                (unsigned long)${upper}_EMAC_BASEADDR);
 
@@ -722,6 +733,8 @@ static void v${inst}_NetworkThread(void *pvParameters) {
 #else
     if (!xemac_add(&xServerNetif, &ipaddr, &nm, &gw, macAddr, (UINTPTR)${upper}_EMAC_BASEADDR)) {
 #endif
+        v${inst}_DbgStage(0xE4U, 2U);
+        v${inst}_DbgLog("[${inst}] ERROR: xemac_add failed (check emio_gmii + MDIO W15/Y14)\\r\\n");
         xil_printf("[${inst}] ERROR: xemac_add() failed for ENET0 EMIO (check emio_gmii + MDIO W15/Y14)\\r\\n");
         vTaskDelete(NULL);
         return;
@@ -734,24 +747,31 @@ static void v${inst}_NetworkThread(void *pvParameters) {
                    &xServerNetif, 1024, DEFAULT_THREAD_PRIO);
 
 #if ${upper}_USE_DHCP && LWIP_DHCP
+    v${inst}_DbgLog("[${inst}] Starting DHCP client...\\r\\n");
     xil_printf("[${inst}] Starting DHCP client (10s timeout)...\\r\\n");
     dhcp_start(&xServerNetif);
     for (int t = 0; t < 40 && xServerNetif.ip_addr.addr == 0; t++) {
         vTaskDelay(pdMS_TO_TICKS(250));
     }
     if (xServerNetif.ip_addr.addr == 0) {
+        v${inst}_DbgLog("[${inst}] DHCP timeout -> Static IP\\r\\n");
         xil_printf("[${inst}] DHCP timeout — falling back to Static IP\\r\\n");
         dhcp_stop(&xServerNetif);
         netif_set_addr(&xServerNetif, &ipaddr, &nm, &gw);
     }
 #endif
 
+    v${inst}_DbgStage(0x43U, netif_is_link_up(&xServerNetif) ? 0U : 0x100U);
+    v${inst}_DbgLog(netif_is_link_up(&xServerNetif)
+        ? "[${inst}] ENET0 network ready (link=UP)\\r\\n"
+        : "[${inst}] ENET0 network ready (link=DOWN)\\r\\n");
     xil_printf("[${inst}] EBAZ4205 ENET0 EMIO (IP101GA) network ready (link=%s):\\r\\n",
                netif_is_link_up(&xServerNetif) ? "UP" : "DOWN");
     vPrintIp("IP:",      netif_ip4_addr(&xServerNetif));
     vPrintIp("Netmask:", netif_ip4_netmask(&xServerNetif));
     vPrintIp("Gateway:", netif_ip4_gw(&xServerNetif));
 
+    v${inst}_DbgStage(0x44U, 0U);
     sys_thread_new("${inst}_TcpSrv", v${inst}_TcpServerTask, NULL, 2048, DEFAULT_THREAD_PRIO);
     vTaskDelete(NULL);
 }
@@ -759,6 +779,7 @@ static void v${inst}_NetworkThread(void *pvParameters) {
 int ${inst}_Init(void) {
     if (ucNetStarted) return 0;
     ucNetStarted = 1U;
+    v${inst}_DbgLog("[${inst}] Init ENET0 EMIO lwIP (${staticIp.join('.')})\\r\\n");
     xil_printf("[${inst}] Init: ENET0 EMIO lwIP (%s, ${staticIp.join('.')}:%d)\\r\\n",
                ${upper}_USE_DHCP ? "DHCP->Static" : "Static", ${upper}_TCP_PORT);
     xTaskCreate(v${inst}_NetworkThread, "${inst}_NetInit", 1024, NULL, 3, NULL);

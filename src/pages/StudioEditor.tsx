@@ -25,6 +25,8 @@ import type {
   BuildCacheStatus,
   BuildRunRecord,
   CodegenBundle,
+  DebugBlockHealth,
+  DebugProbeResponse,
   PinMapping,
   ProjectRecord,
   ProjectVersionRecord,
@@ -101,6 +103,15 @@ export default function StudioEditor() {
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
   const [rightWidth, setRightWidth] = useState(540);
   const [isResizingRight, setIsResizingRight] = useState(false);
+  const [debugBlockHealth, setDebugBlockHealth] = useState<Record<string, DebugBlockHealth>>({});
+  const [debugHaltedNodeId, setDebugHaltedNodeId] = useState<string | null>(null);
+  const [debugBpNodeIds, setDebugBpNodeIds] = useState<string[]>([]);
+  const [lastProbe, setLastProbe] = useState<DebugProbeResponse | null>(null);
+  const [probeLoading, setProbeLoading] = useState(false);
+  const [debugFocusSignal, setDebugFocusSignal] = useState<{
+    view: 'doctor' | 'probe' | 'blocks' | 'ila';
+    seq: number;
+  } | null>(null);
 
   const eventSourceRef = useRef<EventSource | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -1151,6 +1162,34 @@ export default function StudioEditor() {
               collapsed={terminalCollapsed}
               onToggleCollapse={() => setTerminalCollapsed((c) => !c)}
               onSerialConnectionChange={(connected) => setSerialConnected(connected)}
+              lastProbe={lastProbe}
+              probeLoading={probeLoading}
+              debugFocusSignal={debugFocusSignal}
+              onRequestProbe={(opts) => {
+                setProbeLoading(true);
+                setTerminalTab('debug');
+                setTerminalCollapsed(false);
+                setDebugFocusSignal({ view: 'probe', seq: Date.now() });
+                api
+                  .debugProbe(project.id, opts)
+                  .then((res) => setLastProbe(res))
+                  .catch((err) =>
+                    setOutputNotes((prev) => [
+                      ...prev,
+                      `[${new Date().toLocaleTimeString()}] [PROBE ERR] ${(err as Error).message}`,
+                    ])
+                  )
+                  .finally(() => setProbeLoading(false));
+              }}
+              onDiagnoseUpdate={(bh, haltedId) => {
+                setDebugBlockHealth(bh);
+                setDebugHaltedNodeId(haltedId);
+              }}
+              onBreakpointsChange={(ids) => setDebugBpNodeIds(ids)}
+              onOpenCodeForNode={(nid) => {
+                setSelectedNodeId(nid);
+                handleInspectBlock(nid, 'driver');
+              }}
             />
           </>
         ) : (
@@ -1180,12 +1219,31 @@ export default function StudioEditor() {
                   redoCount={historyCounts.redo}
                   isRunning={activeBuildStage === 'vivado'}
                   isBusy={isBuildRunning}
+                  blockHealthMap={debugBlockHealth}
+                  breakpointNodeIds={debugBpNodeIds}
+                  haltedNodeId={debugHaltedNodeId}
                   onProbeSignal={(sig) =>
                     setOutputNotes((prev) => [
                       ...prev,
                       `[${new Date().toLocaleTimeString()}] [PROBE] ${sig}`,
                     ])
                   }
+                  onProbeNode={(node) => {
+                    setProbeLoading(true);
+                    setTerminalTab('debug');
+                    setTerminalCollapsed(false);
+                    setDebugFocusSignal({ view: 'probe', seq: Date.now() });
+                    api
+                      .debugProbe(project.id, { nodeId: node.id })
+                      .then((res) => setLastProbe(res))
+                      .catch((err) =>
+                        setOutputNotes((prev) => [
+                          ...prev,
+                          `[${new Date().toLocaleTimeString()}] [PROBE ERR] ${(err as Error).message}`,
+                        ])
+                      )
+                      .finally(() => setProbeLoading(false));
+                  }}
                 />
               </div>
 
@@ -1203,6 +1261,34 @@ export default function StudioEditor() {
                 collapsed={terminalCollapsed}
                 onToggleCollapse={() => setTerminalCollapsed((c) => !c)}
                 onSerialConnectionChange={(connected) => setSerialConnected(connected)}
+                lastProbe={lastProbe}
+                probeLoading={probeLoading}
+                debugFocusSignal={debugFocusSignal}
+                onRequestProbe={(opts) => {
+                  setProbeLoading(true);
+                  setTerminalTab('debug');
+                  setTerminalCollapsed(false);
+                  setDebugFocusSignal({ view: 'probe', seq: Date.now() });
+                  api
+                    .debugProbe(project.id, opts)
+                    .then((res) => setLastProbe(res))
+                    .catch((err) =>
+                      setOutputNotes((prev) => [
+                        ...prev,
+                        `[${new Date().toLocaleTimeString()}] [PROBE ERR] ${(err as Error).message}`,
+                      ])
+                    )
+                    .finally(() => setProbeLoading(false));
+                }}
+                onDiagnoseUpdate={(bh, haltedId) => {
+                  setDebugBlockHealth(bh);
+                  setDebugHaltedNodeId(haltedId);
+                }}
+                onBreakpointsChange={(ids) => setDebugBpNodeIds(ids)}
+                onOpenCodeForNode={(nid) => {
+                  setSelectedNodeId(nid);
+                  handleInspectBlock(nid, 'driver');
+                }}
               />
             </div>
 

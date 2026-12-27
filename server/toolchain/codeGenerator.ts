@@ -1902,12 +1902,31 @@ if {![file exists $gen_bit]} {
 }
 
 file mkdir ./build
+catch { file delete -force ./build/${projSafe}.bit }
+catch { file delete -force ./build/${projSafe}.xsa }
+catch { file delete -force ./build/${projSafe}.ltx }
 set routed_dcp "./vivado_proj/$proj_name.runs/impl_1/design_1_wrapper_routed.dcp"
 if {[file exists $routed_dcp]} {
     catch { file copy -force $routed_dcp ./build/last_routed.dcp }
 }
 file copy -force $gen_bit ./build/${projSafe}.bit
 write_hw_platform -fixed -include_bit -force -file ./build/${projSafe}.xsa
+# Export ILA debug probes (.ltx) whenever debug cores are present in the routed design
+set gen_ltx "./vivado_proj/$proj_name.runs/impl_1/design_1_wrapper.ltx"
+if {[file exists $gen_ltx]} {
+    catch { file copy -force $gen_ltx ./build/${projSafe}.ltx }
+    puts "ZYNQ Programmable Studio: Debug probes ./build/${projSafe}.ltx copied from impl_1."
+} else {
+    if {[catch {
+        open_run impl_1
+        if {[llength [get_debug_cores -quiet]] > 0} {
+            write_debug_probes -force ./build/${projSafe}.ltx
+            puts "ZYNQ Programmable Studio: Debug probes ./build/${projSafe}.ltx exported."
+        }
+    } ltx_err]} {
+        puts "WARN: Optional .ltx export skipped: $ltx_err"
+    }
+}
 puts "ZYNQ Programmable Studio: Bitstream ./build/${projSafe}.bit and XSA exported successfully."
 `;
 }
@@ -2056,6 +2075,71 @@ ${plBaseDefines}
 
 TaskHandle_t xMainWorkerHandle = NULL;
 volatile uint32_t ulIrqCount = 0;
+
+/* JTAG Flight Recorder — readable directly via XSCT mrd even if UART1 is dead or miswired */
+#define ZFRC_MAGIC         0x5A465243U /* "ZFRC" */
+#define ZFRC_VERSION       1U
+#define ZFRC_LOG_BYTES     3072U
+#define DBG_STAGE_BOOT     0x10U
+#define DBG_STAGE_MMU_OK   0x20U
+#define DBG_STAGE_PL_INIT  0x30U
+#define DBG_STAGE_PS_INIT  0x40U
+#define DBG_STAGE_TASK     0x50U
+#define DBG_STAGE_SCHED    0x60U
+#define DBG_STAGE_IRQ_ON   0x70U
+#define DBG_STAGE_LOOP     0x80U
+
+typedef struct {
+    volatile uint32_t magic;
+    volatile uint32_t version;
+    volatile uint32_t stage;
+    volatile uint32_t last_err;
+    volatile uint32_t irq_count;
+    volatile uint32_t loop_count;
+    volatile uint32_t cma_word0;
+    volatile uint32_t cma_word1;
+    volatile uint32_t cma_base;
+    volatile uint32_t dma_base;
+    volatile uint32_t write_idx;
+    volatile uint32_t wrapped;
+    char log_buf[ZFRC_LOG_BYTES];
+} ZynqFlightRecorder_t;
+
+volatile ZynqFlightRecorder_t g_zynq_flight_rec __attribute__((aligned(64))) = { 0 };
+
+void vZynqDbgLog(const char *msg) {
+    if (!msg) return;
+    if (g_zynq_flight_rec.magic != ZFRC_MAGIC) {
+        g_zynq_flight_rec.magic = ZFRC_MAGIC;
+        g_zynq_flight_rec.version = ZFRC_VERSION;
+        g_zynq_flight_rec.cma_base = CMA_MEM_BASE;
+        g_zynq_flight_rec.dma_base = DMA_BASE_ADDR;
+    }
+    uint32_t idx = g_zynq_flight_rec.write_idx;
+    while (*msg) {
+        g_zynq_flight_rec.log_buf[idx] = *msg++;
+        idx++;
+        if (idx >= ZFRC_LOG_BYTES) {
+            idx = 0U;
+            g_zynq_flight_rec.wrapped = 1U;
+        }
+    }
+    g_zynq_flight_rec.log_buf[idx] = '\\0';
+    g_zynq_flight_rec.write_idx = idx;
+}
+
+void vZynqDbgStage(uint32_t stage, uint32_t err_code) {
+    if (g_zynq_flight_rec.magic != ZFRC_MAGIC) {
+        g_zynq_flight_rec.magic = ZFRC_MAGIC;
+        g_zynq_flight_rec.version = ZFRC_VERSION;
+        g_zynq_flight_rec.cma_base = CMA_MEM_BASE;
+        g_zynq_flight_rec.dma_base = DMA_BASE_ADDR;
+    }
+    g_zynq_flight_rec.stage = stage;
+    if (err_code != 0U) {
+        g_zynq_flight_rec.last_err = err_code;
+    }
+}
 ${driverDecls.join('\n')}
 
 ${fftHelperBlock}
@@ -2063,6 +2147,7 @@ void vPL_IRQ_F2P_Handler(void *CallbackRef) {
     BaseType_t xHigherPriorityTaskWoken = pdFALSE;
     (void)CallbackRef;
     ulIrqCount++;
+    g_zynq_flight_rec.irq_count = ulIrqCount;
 ${irqAckLines.length > 0 ? irqAckLines.join('\n') : '    /* No explicit PL level-IRQ ack registers registered */'}
     if (xMainWorkerHandle != NULL) {
         vTaskNotifyGiveFromISR(xMainWorkerHandle, &xHigherPriorityTaskWoken);
@@ -2079,9 +2164,12 @@ ${fftNode || !plFftNode ? '    static float work_buf[FFT_SIZE];\n' : ''}    (voi
     xPortInstallInterruptHandler(XPS_FPGA0_INT_ID, (Xil_ExceptionHandler)vPL_IRQ_F2P_Handler, NULL);
     vPortEnableInterrupt(XPS_FPGA0_INT_ID);
 #endif
+    vZynqDbgStage(DBG_STAGE_IRQ_ON, 0U);
+    vZynqDbgLog("[DBG] WorkerTask active, IRQ_F2P enabled\\r\\n");
 
     TickType_t xLastHbTick = xTaskGetTickCount();
     while (1) {
+        g_zynq_flight_rec.loop_count++;
 ${plPollLines.join('\n')}
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(50));
         Xil_DCacheInvalidateRange(CMA_MEM_BASE, DMA_BUF_BYTES);
@@ -2093,9 +2181,13 @@ ${plPollLines.join('\n')}
             : `memcpy(work_buf, (const void *)(uintptr_t)CMA_MEM_BASE, (DMA_BUF_BYTES < sizeof(work_buf)) ? DMA_BUF_BYTES : sizeof(work_buf));`
         }
 ${psStepLines.join('\n')}
+        const volatile uint32_t *cmaPreview = (const volatile uint32_t *)(uintptr_t)CMA_MEM_BASE;
+        g_zynq_flight_rec.cma_word0 = cmaPreview[0];
+        g_zynq_flight_rec.cma_word1 = cmaPreview[1];
+        g_zynq_flight_rec.irq_count = ulIrqCount;
+        vZynqDbgStage(DBG_STAGE_LOOP, 0U);
         if ((xTaskGetTickCount() - xLastHbTick) >= pdMS_TO_TICKS(2000)) {
             xLastHbTick = xTaskGetTickCount();
-            const volatile uint32_t *cmaPreview = (const volatile uint32_t *)(uintptr_t)CMA_MEM_BASE;
             xil_printf("[HB] alive irq=%lu cma[0]=0x%08lx cma[1]=0x%08lx\\r\\n",
                        (unsigned long)ulIrqCount,
                        (unsigned long)cmaPreview[0],
@@ -2111,11 +2203,17 @@ void vSetupHardware(void) {
             Xil_SetTlbAttributes(CMA_MEM_BASE + off, 0x14de2);
         }
     }
+    vZynqDbgStage(DBG_STAGE_MMU_OK, 0U);
+    vZynqDbgLog("[DBG] MMU CMA non-cacheable OK\\r\\n");
+    vZynqDbgStage(DBG_STAGE_PL_INIT, 0U);
 ${plInitLines.join('\n')}
+    vZynqDbgStage(DBG_STAGE_PS_INIT, 0U);
 ${psInitLines.join('\n')}
 }
 
 int main(void) {
+    vZynqDbgStage(DBG_STAGE_BOOT, 0U);
+    vZynqDbgLog("[BOOT] ${sanitizeId(project.name)} (EBAZ4205 XC7Z010 FreeRTOS)\\r\\n");
     xil_printf("\\r\\n========================================\\r\\n");
     xil_printf("[BOOT] ${sanitizeId(project.name)} (EBAZ4205 XC7Z010 FreeRTOS)\\r\\n");
     xil_printf("[UART] PS7 UART1 MIO24=TX, MIO25=RX @ 115200 8N1\\r\\n");
@@ -2124,7 +2222,10 @@ int main(void) {
     xil_printf("========================================\\r\\n");
     vSetupHardware();
     xTaskCreate(vZynqFlow_WorkerTask, "${sanitizeId(project.name)}_Task", 2048, NULL, 3, &xMainWorkerHandle);
+    vZynqDbgStage(DBG_STAGE_TASK, 0U);
+    vZynqDbgLog("[BOOT] Starting FreeRTOS scheduler...\\r\\n");
     xil_printf("[BOOT] Starting FreeRTOS scheduler...\\r\\n");
+    vZynqDbgStage(DBG_STAGE_SCHED, 0U);
     vTaskStartScheduler();
     for (;;);
 }
@@ -2229,11 +2330,17 @@ set jtag_url "${target.xsctUrl}"
 set is_loopback ${target.isLoopback ? 1 : 0}
 
 if {$jtag_url eq "auto"} {
-    connect
+    if {[catch {connect -new -url tcp:127.0.0.1:3121 -x} _c]} { connect }
 } elseif {[catch {connect -url $jtag_url} conn_err]} {
     if {$is_loopback} {
-        puts "Note: $jtag_url not yet listening ($conn_err); auto-launching local hw_server..."
-        connect
+        puts "Note: $jtag_url not yet listening ($conn_err); auto-launching local hw_server (GDB port 3122 avoids Studio port 3000)..."
+        if {[catch {exec hw_server -d -s tcp::3121 -e "set gdb-server-port 3122" -e "set auto-open-ports 0"}]} {
+            catch {exec hw_server -d -s tcp::3121}
+        }
+        after 800
+        if {[catch {connect -url $jtag_url}]} {
+            connect
+        }
     } else {
         error "Failed to connect to remote Xilinx hw_server at $jtag_url: $conn_err"
     }
@@ -2241,6 +2348,15 @@ if {$jtag_url eq "auto"} {
 
 puts "Detected JTAG Debug Targets:"
 puts [targets]
+
+# Verify artifact freshness before programming
+set xsa_file "./build/${projSafe}.xsa"
+set elf_file "./build/ebaz_freertos.elf"
+if {[file exists $xsa_file] && [file exists $elf_file]} {
+    if {[file mtime $elf_file] < [file mtime $xsa_file]} {
+        puts "WARN: ebaz_freertos.elf is OLDER than ${projSafe}.xsa! Rebuild C/C++ SDK to match the latest PL hardware."
+    }
+}
 
 # 1. Reset Zynq APU and Program PL Bitstream (${projSafe}.bit)
 targets -set -nocase -filter {name =~ "*APU*"}
@@ -2269,20 +2385,30 @@ if {$ps7_tcl eq ""} {
         set ps7_tcl [lindex $extra_ps7 0]
     }
 }
-if {$ps7_tcl ne ""} {
+
+set use_xsa_ps7 0
+if {$ps7_tcl ne "" && [file exists $xsa_file]} {
+    if {[file mtime $xsa_file] > [file mtime $ps7_tcl]} {
+        puts "WARN: ${projSafe}.xsa is newer than cached $ps7_tcl — loading fresh ps7_init directly from XSA!"
+        set use_xsa_ps7 1
+    }
+}
+
+if {$ps7_tcl ne "" && !$use_xsa_ps7} {
+    puts "Initializing PS7 using $ps7_tcl"
     targets -set -nocase -filter {name =~ "*APU*"}
     source $ps7_tcl
     ps7_init
     ps7_post_config
-} elseif {[file exists "./build/${projSafe}.xsa"]} {
-    puts "ps7_init.tcl not cached in workspace; initializing via ./build/${projSafe}.xsa..."
+} elseif {[file exists $xsa_file]} {
+    puts "Initializing PS7 directly from $xsa_file..."
     targets -set -nocase -filter {name =~ "*APU*"}
-    loadhw -hw ./build/${projSafe}.xsa -mem-ranges [list {0x40000000 0xbfffffff}]
+    loadhw -hw $xsa_file -mem-ranges [list {0x40000000 0xbfffffff}]
     ps7_init
     ps7_post_config
 } else {
     disconnect
-    error "Neither ps7_init.tcl nor ./build/${projSafe}.xsa was found. Run 'Build (C/C++ SDK)' or Vivado build first."
+    error "Neither ps7_init.tcl nor $xsa_file was found. Run 'Build (C/C++ SDK)' or Vivado build first."
 }
 
 # 3. Reset Cortex-A9 Core 0, Download FreeRTOS ELF & Start Execution

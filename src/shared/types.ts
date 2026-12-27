@@ -285,10 +285,175 @@ export interface BuildCacheStatus {
   changedParts: Array<'bd' | 'rtl' | 'xdc' | 'ps' | 'schema' | 'artifacts'>;
   hasBit: boolean;
   hasXsa: boolean;
+  hasLtx?: boolean;
   hasElf: boolean;
   sdkStale: boolean;
   sdkReason: string;
   lastHwBuildAt: string | null;
+  bitUpdatedAt?: string | null;
+  xsaUpdatedAt?: string | null;
+  elfUpdatedAt?: string | null;
+  xsaSha256Short?: string | null;
+}
+
+export type DebugBlockState = 'ok' | 'wait' | 'fault' | 'halted' | 'unknown';
+
+export interface DebugBlockHealth {
+  nodeId: string;
+  instanceName: string;
+  state: DebugBlockState;
+  badge: string;
+  detail: string;
+}
+
+export interface DecodedRegisterField {
+  label: string;
+  value: string;
+  tone: 'ok' | 'warn' | 'err' | 'neutral';
+}
+
+export interface DecodedRegister {
+  name: string;
+  address: string;
+  rawHex: string;
+  fields: DecodedRegisterField[];
+}
+
+export interface DebugFlightRecorderSnapshot {
+  present: boolean;
+  magicValid: boolean;
+  stageCode: number;
+  stageLabel: string;
+  lastErr: number;
+  irqCount: number;
+  loopCount: number;
+  cmaWord0: string;
+  cmaWord1: string;
+  logText: string;
+  breadcrumbs: Array<{ code: number; label: string; status: 'done' | 'active' | 'err' | 'pending' }>;
+}
+
+export interface DebugResolvedLocation {
+  pcHex: string;
+  functionName: string;
+  file?: string;
+  line?: number;
+  matchedNodeId?: string;
+  matchedBlockLabel?: string;
+}
+
+export interface DebugDiagnoseResponse {
+  ok: boolean;
+  mode: 'real' | 'mock';
+  timestamp: string;
+  cpuState: 'running' | 'halted' | 'fault' | 'disconnected';
+  registers: Record<string, string>;
+  location: DebugResolvedLocation | null;
+  backtrace: DebugResolvedLocation[];
+  diagnosisTitle: string;
+  diagnosisSeverity: 'ok' | 'warn' | 'error';
+  diagnosisSummary: string;
+  recommendations: string[];
+  flightRecorder: DebugFlightRecorderSnapshot;
+  decodedRegs: DecodedRegister[];
+  cmaSamples: number[];
+  cmaBaseAddr: string;
+  blockHealth: Record<string, DebugBlockHealth>;
+  traceLog: string[];
+  error?: string;
+}
+
+export interface DebugProbeResponse {
+  ok: boolean;
+  mode: 'real' | 'mock';
+  timestamp: string;
+  nodeId: string | null;
+  label: string;
+  address: string;
+  decodedRegs: DecodedRegister[];
+  rawWords: Array<{ address: string; hex: string; uint32: number }>;
+  cmaSamples?: number[];
+  sampleRateMsps?: number;
+  traceLog: string[];
+  error?: string;
+}
+
+export interface DebugBlockSymbol {
+  nodeId: string;
+  instanceName: string;
+  label: string;
+  domain: NodeDomain;
+  symbolName: string;
+  addressHex: string;
+  kind: 'init' | 'step' | 'irq' | 'task' | 'driver';
+}
+
+export interface DebugSymbolsResponse {
+  ok: boolean;
+  mode: 'real' | 'mock';
+  elfPresent: boolean;
+  symbols: DebugBlockSymbol[];
+  breakpoints: string[];
+  error?: string;
+}
+
+export type DebugControlAction =
+  | 'pause'
+  | 'continue'
+  | 'step_block'
+  | 'reset_run'
+  | 'set_breakpoints'
+  | 'clear_breakpoints';
+
+export interface DebugControlResponse {
+  ok: boolean;
+  mode: 'real' | 'mock';
+  action: DebugControlAction;
+  cpuState: 'running' | 'halted' | 'fault' | 'disconnected';
+  location: DebugResolvedLocation | null;
+  breakpoints: string[];
+  message: string;
+  traceLog: string[];
+  error?: string;
+}
+
+export interface IlaProbeDescriptor {
+  name: string;
+  width: number;
+  ilaCore: string;
+  direction?: string;
+}
+
+export interface IlaInfoResponse {
+  ok: boolean;
+  mode: 'real' | 'mock';
+  hasLtx: boolean;
+  ltxPath: string | null;
+  ltxUpdatedAt: string | null;
+  hasIlaBlock: boolean;
+  ilaNodeNames: string[];
+  probes: IlaProbeDescriptor[];
+  error?: string;
+}
+
+export interface IlaSignalTrace {
+  name: string;
+  width: number;
+  values: number[];
+  hexValues: string[];
+}
+
+export interface IlaCaptureResponse {
+  ok: boolean;
+  mode: 'real' | 'mock';
+  timestamp: string;
+  triggerProbe: string;
+  triggerCondition: string;
+  sampleCount: number;
+  triggerIndex: number;
+  signals: IlaSignalTrace[];
+  traceLog: string[];
+  error?: string;
 }
 
 export interface ProjectDetailResponse {

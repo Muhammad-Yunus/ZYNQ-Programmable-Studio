@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Spinner } from '@fluentui/react-components';
 import {
   ArrowDownload16Regular,
+  Bug16Regular,
   CheckmarkCircle16Filled,
   ChevronDown16Regular,
   ChevronRight12Regular,
@@ -19,12 +20,16 @@ import {
 import type {
   BuildCacheStatus,
   BuildRunRecord,
+  DebugBlockHealth,
+  DebugProbeResponse,
+  IlaCaptureResponse,
   ProjectRecord,
   SchematicNode,
 } from '../shared/types';
+import DebugPanel from './DebugPanel';
 import SerialClientView from './SerialClientView';
 
-export type TerminalTab = 'output' | 'build' | 'serial' | 'axi' | 'telemetry';
+export type TerminalTab = 'output' | 'build' | 'serial' | 'debug' | 'axi' | 'telemetry';
 
 interface TerminalPanelProps {
   activeTab: TerminalTab;
@@ -40,6 +45,13 @@ interface TerminalPanelProps {
   collapsed: boolean;
   onToggleCollapse: () => void;
   onSerialConnectionChange?: (connected: boolean, label: string) => void;
+  lastProbe?: DebugProbeResponse | null;
+  probeLoading?: boolean;
+  onRequestProbe?: (opts: { nodeId?: string; address?: string }) => void;
+  onDiagnoseUpdate?: (blockHealth: Record<string, DebugBlockHealth>, haltedNodeId: string | null) => void;
+  onBreakpointsChange?: (breakpointNodeIds: string[]) => void;
+  onOpenCodeForNode?: (nodeId: string) => void;
+  debugFocusSignal?: { view: 'doctor' | 'probe' | 'blocks' | 'ila'; seq: number } | null;
 }
 
 type PipelineStageStatus = 'idle' | 'running' | 'success' | 'failed' | 'stale';
@@ -453,11 +465,20 @@ export default function TerminalPanel({
   collapsed,
   onToggleCollapse,
   onSerialConnectionChange,
+  lastProbe = null,
+  probeLoading = false,
+  onRequestProbe,
+  onDiagnoseUpdate,
+  onBreakpointsChange,
+  onOpenCodeForNode,
+  debugFocusSignal = null,
 }: TerminalPanelProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   const [scopePaused, setScopePaused] = useState(false);
+  const [extScopeLabel, setExtScopeLabel] = useState<string | null>(null);
+  const [extIlaCapture, setExtIlaCapture] = useState<IlaCaptureResponse | null>(null);
   const [panelHeight, setPanelHeight] = useState<number>(() => {
     try {
       const saved = Number(window.localStorage.getItem('zynq_terminal_height'));
@@ -643,12 +664,12 @@ export default function TerminalPanel({
     ctx.fillStyle = '#0F172A';
     ctx.font = '11px "JetBrains Mono", monospace';
     ctx.fillText(
-      `[LIVE SERIAL] ${samples.length} samples | Min: ${minVal.toFixed(1)} | Max: ${maxVal.toFixed(1)}`,
+      `${extScopeLabel ? '[JTAG/ILA CAPTURE]' : '[LIVE SERIAL]'} ${samples.length} samples | Min: ${minVal.toFixed(1)} | Max: ${maxVal.toFixed(1)}`,
       10,
       15
     );
     ctx.fillText(`Real DFT (dBFS rel) | ${peakText}`, specX0, 15);
-  }, [activeTab, collapsed, samples]);
+  }, [activeTab, collapsed, extScopeLabel, samples]);
 
   const axiRows = useMemo(() => {
     const addrNodes = nodes.filter((n) => n.config?.baseAddress);
@@ -763,6 +784,20 @@ export default function TerminalPanel({
             {serialConnected && (
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 inline-block" />
             )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onChangeTab('debug')}
+            title="Visual PL + PS Debugger (Fault Doctor, Flight Recorder, Probe, Block Breakpoints, PL ILA)"
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[12px] rounded-t transition-colors whitespace-nowrap ${
+              activeTab === 'debug'
+                ? 'text-slate-900 font-semibold border-b-2 border-slate-900 bg-white'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Bug16Regular className="w-3.5 h-3.5" />
+            <span>Debug</span>
           </button>
 
           <button
@@ -1015,23 +1050,71 @@ export default function TerminalPanel({
           />
         </div>
 
+        {/* Keep DebugPanel mounted so breakpoints, fault doctor, and ILA state persist across tab switches */}
+        <div className={activeTab === 'debug' ? 'h-full' : 'hidden'}>
+          <DebugPanel
+            project={project}
+            nodes={nodes}
+            lastProbe={lastProbe}
+            probeLoading={probeLoading}
+            onRequestProbe={(opts) => onRequestProbe?.(opts)}
+            onDiagnoseUpdate={(bh, haltedId) => onDiagnoseUpdate?.(bh, haltedId)}
+            onBreakpointsChange={(ids) => onBreakpointsChange?.(ids)}
+            onOpenCodeForNode={onOpenCodeForNode}
+            focusViewSignal={debugFocusSignal}
+            onSendSamplesToScope={(label, incoming) => {
+              setExtIlaCapture(null);
+              setExtScopeLabel(label);
+              setSamples(incoming);
+              onChangeTab('telemetry');
+            }}
+            onSendIlaToScope={(capture) => {
+              setExtIlaCapture(capture);
+              setExtScopeLabel(`PL ILA (${capture.triggerProbe} ${capture.triggerCondition})`);
+              const primary = capture.signals.find((s) => s.width > 1) || capture.signals[0];
+              if (primary) setSamples(primary.values);
+              onChangeTab('telemetry');
+            }}
+          />
+        </div>
+
         {activeTab === 'telemetry' && (
           <div className="relative h-full p-2">
+            {extScopeLabel && samples.length >= 2 && (
+              <div className="absolute top-3 right-3 z-10 inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-[#FAF5D4] border border-[#CFB904] text-[10px] font-mono font-semibold text-[#1F1B06]">
+                <span>{extScopeLabel}</span>
+                {extIlaCapture && (
+                  <span>· {extIlaCapture.signals.length} sigs · trig@{extIlaCapture.triggerIndex}</span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExtScopeLabel(null);
+                    setExtIlaCapture(null);
+                    if (!serialConnected) setSamples([]);
+                  }}
+                  className="ml-1 text-[#494107] hover:text-red-700"
+                  title="Clear captured snapshot"
+                >
+                  ×
+                </button>
+              </div>
+            )}
             <canvas
               ref={canvasRef}
               width={820}
               height={118}
               className="w-full h-full border border-slate-200 rounded bg-white block"
             />
-            {(!serialConnected || samples.length < 2) && (
+            {((!serialConnected && !extScopeLabel) || samples.length < 2) && (
               <div className="absolute inset-2 rounded bg-white/85 flex flex-col items-center justify-center text-center px-4 gap-1.5">
-                {!serialConnected ? (
+                {!serialConnected && !extScopeLabel ? (
                   <>
                     <div className="text-[12px] font-semibold text-slate-800">
                       No device connected — waiting for real hardware data
                     </div>
                     <div className="text-[11px] text-slate-500 font-mono">
-                      Connect EBAZ4205 USB-UART via Serial Client to plot live ADC/FFT samples (no synthetic waveform generated).
+                      Connect USB-UART via Serial Client, or capture JTAG CMA / PL ILA from Debug tab.
                     </div>
                     <button
                       type="button"

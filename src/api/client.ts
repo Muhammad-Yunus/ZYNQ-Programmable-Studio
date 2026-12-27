@@ -167,4 +167,43 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ jtagServer }),
     }),
+
+  debugDiagnose: (id: number) =>
+    jsonFetch<import('../shared/types').DebugDiagnoseResponse>(`/api/projects/${id}/debug/diagnose`, {
+      method: 'POST',
+    }),
+
+  debugProbe: (id: number, payload: { nodeId?: string; address?: string; wordCount?: number }) =>
+    jsonFetch<import('../shared/types').DebugProbeResponse>(`/api/projects/${id}/debug/probe`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  debugSymbols: (id: number) =>
+    jsonFetch<import('../shared/types').DebugSymbolsResponse>(`/api/projects/${id}/debug/symbols`),
+
+  debugControl: (
+    id: number,
+    payload: {
+      action: import('../shared/types').DebugControlAction;
+      symbol?: string;
+      breakpoints?: string[];
+    }
+  ) =>
+    jsonFetch<import('../shared/types').DebugControlResponse>(`/api/projects/${id}/debug/control`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  debugIlaInfo: (id: number) =>
+    jsonFetch<import('../shared/types').IlaInfoResponse>(`/api/projects/${id}/debug/ila/info`),
+
+  debugIlaCapture: (
+    id: number,
+    payload: { triggerProbe?: string; operator?: string; triggerValue?: string }
+  ) =>
+    jsonFetch<import('../shared/types').IlaCaptureResponse>(`/api/projects/${id}/debug/ila/capture`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 };

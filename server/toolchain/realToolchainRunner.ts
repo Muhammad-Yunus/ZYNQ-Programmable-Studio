@@ -1078,7 +1078,7 @@ export async function verifyLiveToolchain(): Promise<ToolchainVerifyResponse> {
   };
 }
 
-export const VIVADO_CACHE_VERSION = 2;
+export const VIVADO_CACHE_VERSION = 3;
 
 export interface VivadoCacheManifest {
   cacheVersion?: number;
@@ -1086,6 +1086,7 @@ export interface VivadoCacheManifest {
   bdHash: string;
   rtlHash: string;
   xdcHash: string;
+  xsaSha256?: string;
   succeeded: boolean;
   updatedAt: string;
 }
@@ -1094,12 +1095,32 @@ interface VitisCacheManifest {
   psHash: string;
   hwHash: string | null;
   xsaMtime: number;
+  xsaSha256?: string;
   succeeded: boolean;
+  updatedAt: string;
+}
+
+interface VitisBspMeta {
+  vitisTclHash: string;
+  xsaSha256: string;
+  xsaSize: number;
+  xsaMtime: number;
   updatedAt: string;
 }
 
 function sha256Text(text: string): string {
   return crypto.createHash('sha256').update(text, 'utf8').digest('hex');
+}
+
+function sha256File(filePath: string): string | null {
+  try {
+    if (!fs.existsSync(filePath)) return null;
+    const hash = crypto.createHash('sha256');
+    hash.update(fs.readFileSync(filePath));
+    return hash.digest('hex');
+  } catch {
+    return null;
+  }
 }
 
 function normalizeTextForHash(text: string): string {
@@ -1135,9 +1156,61 @@ export function computeVivadoInputHashes(
   return { hwHash, bdHash, rtlHash, xdcHash, psHash };
 }
 
+function wipeStaleVivadoOutputs(
+  artifactDir: string,
+  projSafe: string,
+  append: (line: string) => void,
+  wipeProjectDir: boolean
+): void {
+  const buildDir = path.join(artifactDir, 'build');
+  const staleFiles = [
+    `${projSafe}.bit`,
+    `${projSafe}.xsa`,
+    `${projSafe}.ltx`,
+    'ebaz_freertos.elf',
+    'BOOT.BIN',
+    'fsbl.elf',
+    'boot.bif',
+    '.bd_ready',
+    'last_routed.dcp',
+    '.vitis_cache.json',
+    '.vitis_bsp_hash',
+    '.vitis_bsp_meta.json',
+  ];
+  for (const name of staleFiles) {
+    const target = path.join(buildDir, name);
+    if (!fs.existsSync(target)) continue;
+    try {
+      fs.unlinkSync(target);
+      append(`[CLEAN] Removed stale build/${name}`);
+    } catch (err) {
+      append(`[WARN] Could not remove stale build/${name}: ${(err as Error).message}`);
+    }
+  }
+  if (wipeProjectDir) {
+    for (const dirName of ['vivado_proj', 'vitis_ws']) {
+      const targetDir = path.join(artifactDir, dirName);
+      if (!fs.existsSync(targetDir)) continue;
+      try {
+        fs.rmSync(targetDir, { recursive: true, force: true });
+        append(`[CLEAN] Removed stale ${dirName}/ directory for clean full rebuild`);
+      } catch (err) {
+        append(`[WARN] Could not fully remove ${dirName}/: ${(err as Error).message}`);
+      }
+    }
+  }
+}
+
 export function invalidateVivadoCacheFiles(projectId: number): void {
   const buildDir = path.join(getArtifactsBaseDir(), String(projectId), 'build');
-  for (const name of ['.vivado_cache.json', '.bd_ready', 'last_routed.dcp']) {
+  for (const name of [
+    '.vivado_cache.json',
+    '.bd_ready',
+    'last_routed.dcp',
+    '.vitis_bsp_hash',
+    '.vitis_bsp_meta.json',
+    '.vitis_cache.json',
+  ]) {
     const target = path.join(buildDir, name);
     try {
       if (fs.existsSync(target)) fs.unlinkSync(target);
@@ -1159,16 +1232,22 @@ export function computeProjectCacheStatus(
   const legacyBitOut = path.join(artifactDir, `${projSafe}.bit`);
   const xsaOut = path.join(buildDir, `${projSafe}.xsa`);
   const legacyXsaOut = path.join(artifactDir, `${projSafe}.xsa`);
+  const ltxOut = path.join(buildDir, `${projSafe}.ltx`);
   const elfOut = path.join(buildDir, 'ebaz_freertos.elf');
   const xprPath = path.join(artifactDir, 'vivado_proj', `${projSafe}.xpr`);
   const bdReadyPath = path.join(buildDir, '.bd_ready');
   const cachePath = path.join(buildDir, '.vivado_cache.json');
   const vitisCachePath = path.join(buildDir, '.vitis_cache.json');
 
-  const hasBit = fs.existsSync(bitOut) || fs.existsSync(legacyBitOut);
-  const hasXsa = fs.existsSync(xsaOut) || fs.existsSync(legacyXsaOut);
-  const hasElf = fs.existsSync(elfOut);
+  const activeBit = fs.existsSync(bitOut) ? bitOut : fs.existsSync(legacyBitOut) ? legacyBitOut : null;
   const activeXsa = fs.existsSync(xsaOut) ? xsaOut : fs.existsSync(legacyXsaOut) ? legacyXsaOut : null;
+  const hasBit = Boolean(activeBit);
+  const hasXsa = Boolean(activeXsa);
+  const hasLtx = fs.existsSync(ltxOut);
+  const hasElf = fs.existsSync(elfOut);
+  const bitUpdatedAt = activeBit ? fs.statSync(activeBit).mtime.toISOString() : null;
+  const xsaUpdatedAt = activeXsa ? fs.statSync(activeXsa).mtime.toISOString() : null;
+  const elfUpdatedAt = hasElf ? fs.statSync(elfOut).mtime.toISOString() : null;
 
   const hashes = computeVivadoInputHashes(
     codegen.vivadoTcl,
@@ -1281,16 +1360,29 @@ export function computeProjectCacheStatus(
     sdkReason = 'PS sources changed — rebuild C/C++ SDK.';
   }
 
+  const xsaSha256 = activeXsa ? sha256File(activeXsa) : null;
+  if (hasElf && prevVitis?.succeeded && !sdkStale) {
+    if (prevVitis.xsaSha256 && xsaSha256 && prevVitis.xsaSha256 !== xsaSha256) {
+      sdkStale = true;
+      sdkReason = 'Hardware XSA content hash changed since last SDK build — rebuild C/C++ SDK.';
+    }
+  }
+
   return {
     plan,
     reason,
     changedParts,
     hasBit,
     hasXsa,
+    hasLtx,
     hasElf,
     sdkStale,
     sdkReason,
     lastHwBuildAt: prevCache?.succeeded ? prevCache.updatedAt : null,
+    bitUpdatedAt,
+    xsaUpdatedAt,
+    elfUpdatedAt,
+    xsaSha256Short: xsaSha256 ? xsaSha256.slice(0, 12) : null,
   };
 }
 
@@ -1377,11 +1469,25 @@ if {![file exists $gen_bit]} {
 }
 
 file mkdir ./build
+catch { file delete -force ./build/${projSafe}.bit }
+catch { file delete -force ./build/${projSafe}.xsa }
+catch { file delete -force ./build/${projSafe}.ltx }
 if {[file exists $routed_dcp]} {
     catch { file copy -force $routed_dcp $saved_dcp }
 }
 file copy -force $gen_bit ./build/${projSafe}.bit
 write_hw_platform -fixed -include_bit -force -file ./build/${projSafe}.xsa
+set gen_ltx "./vivado_proj/\${proj_name}.runs/impl_1/design_1_wrapper.ltx"
+if {[file exists $gen_ltx]} {
+    catch { file copy -force $gen_ltx ./build/${projSafe}.ltx }
+} else {
+    catch {
+        open_run impl_1
+        if {[llength [get_debug_cores -quiet]] > 0} {
+            write_debug_probes -force ./build/${projSafe}.ltx
+        }
+    }
+}
 puts "ZYNQ Programmable Studio: Incremental Bitstream ./build/${projSafe}.bit and XSA exported successfully."
 `;
   fs.writeFileSync(scriptPath, script, 'utf8');
@@ -1513,13 +1619,8 @@ export async function runRealVivadoBuild(
         if (prevCache.bdHash !== hashes.bdHash) reasons.push('Block Design/parameters changed');
         if (!fs.existsSync(xprPath) || !fs.existsSync(bdReadyPath)) reasons.push('missing vivado_proj checkpoint');
       }
-      append(`[CACHE] Full build mode (${reasons.join(', ') || 'clean rebuild'}): running design_1.tcl from scratch.`);
-      try {
-        if (fs.existsSync(bdReadyPath)) fs.unlinkSync(bdReadyPath);
-        if (fs.existsSync(lastRoutedDcp)) fs.unlinkSync(lastRoutedDcp);
-      } catch {
-        // ignore cleanup errors
-      }
+      append(`[CACHE] Full build mode (${reasons.join(', ') || 'clean rebuild'}): wiping stale artifacts and running design_1.tcl from scratch.`);
+      wipeStaleVivadoOutputs(artifactDir, projSafe, append, true);
       fs.writeFileSync(
         cachePath,
         JSON.stringify(
@@ -1559,8 +1660,14 @@ export async function runRealVivadoBuild(
       return;
     }
 
-    append(`[POSTFLIGHT] ${projSafe}.bit: ${describeFileStat(bitOut)}`);
-    append(`[POSTFLIGHT] ${projSafe}.xsa: ${describeFileStat(xsaOut)}`);
+    const ltxOut = path.join(buildDir, `${projSafe}.ltx`);
+    const bitSha = sha256File(bitOut);
+    const xsaSha = sha256File(xsaOut);
+    append(`[POSTFLIGHT] ${projSafe}.bit: ${describeFileStat(bitOut)} | sha256=${bitSha ? bitSha.slice(0, 12) : 'n/a'}`);
+    append(`[POSTFLIGHT] ${projSafe}.xsa: ${describeFileStat(xsaOut)} | sha256=${xsaSha ? xsaSha.slice(0, 12) : 'n/a'}`);
+    if (fs.existsSync(ltxOut)) {
+      append(`[POSTFLIGHT] ${projSafe}.ltx: ${describeFileStat(ltxOut)} (ILA probes ready)`);
+    }
 
     if (!fs.existsSync(bitOut) || !fs.existsSync(xsaOut)) {
       fail(
@@ -1579,6 +1686,7 @@ export async function runRealVivadoBuild(
           bdHash: hashes.bdHash,
           rtlHash: hashes.rtlHash,
           xdcHash: hashes.xdcHash,
+          xsaSha256: xsaSha || undefined,
           succeeded: true,
           updatedAt: new Date().toISOString(),
         } satisfies VivadoCacheManifest,
@@ -1761,13 +1869,26 @@ export async function runRealVitisBuild(buildId: number, projectId: number) {
       return { includeDir, libDir, libs };
     };
 
-    const xsaMtime = fs.statSync(xsaFile).mtimeMs;
-    const bspHashPath = path.join(artifactDir, 'build', '.vitis_bsp_hash');
-    const vitisTclHash = sha256Text(bundle.vitisTcl);
-    const prevBspHash = fs.existsSync(bspHashPath)
-      ? fs.readFileSync(bspHashPath, 'utf8').trim()
-      : null;
-    const bspConfigMatches = prevBspHash === null || prevBspHash === vitisTclHash;
+    const xsaStat = fs.statSync(xsaFile);
+    const xsaMtime = xsaStat.mtimeMs;
+    const xsaSha256 = sha256File(xsaFile) || '';
+    const bspMetaPath = path.join(artifactDir, 'build', '.vitis_bsp_meta.json');
+    const vitisTclHash = sha256Text(normalizeTextForHash(bundle.vitisTcl));
+    let prevBspMeta: VitisBspMeta | null = null;
+    if (fs.existsSync(bspMetaPath)) {
+      try {
+        prevBspMeta = JSON.parse(fs.readFileSync(bspMetaPath, 'utf8')) as VitisBspMeta;
+      } catch {
+        prevBspMeta = null;
+      }
+    }
+    const bspConfigMatches =
+      prevBspMeta !== null &&
+      prevBspMeta.vitisTclHash === vitisTclHash &&
+      Boolean(xsaSha256) &&
+      prevBspMeta.xsaSha256 === xsaSha256;
+
+    append(`[BSP] Input XSA sha256=${xsaSha256 ? xsaSha256.slice(0, 12) : 'n/a'} size=${xsaStat.size} mtime=${xsaStat.mtime.toISOString()}`);
 
     let bsp = findBspArtifacts();
     const bspFresh =
@@ -1777,17 +1898,28 @@ export async function runRealVitisBuild(buildId: number, projectId: number) {
       fs.statSync(path.join(bsp!.libDir, 'libfreertos.a')).mtimeMs >= xsaMtime;
 
     if (bspFresh && bsp) {
-      append(`[BSP] Reusing up-to-date FreeRTOS BSP (include: ${bsp.includeDir})`);
-      if (prevBspHash === null) {
-        try {
-          fs.writeFileSync(bspHashPath, vitisTclHash, 'utf8');
-        } catch {
-          // ignore optional hash seed error
-        }
-      }
+      append(`[BSP] Reusing verified FreeRTOS BSP (XSA sha256 + vitis_build.tcl match, include: ${bsp.includeDir})`);
     } else {
       if (bsp && !bspConfigMatches) {
-        append(`[BSP] vitis_build.tcl changed (e.g. lwIP/xilffs libraries); regenerating FreeRTOS BSP...`);
+        const why = !prevBspMeta
+          ? 'missing .vitis_bsp_meta.json'
+          : prevBspMeta.xsaSha256 !== xsaSha256
+          ? `XSA hash changed (${prevBspMeta.xsaSha256?.slice(0, 12)} -> ${xsaSha256.slice(0, 12)})`
+          : 'vitis_build.tcl changed';
+        append(`[BSP] Regenerating FreeRTOS BSP cleanly (${why})...`);
+      }
+      const wsDir = path.join(artifactDir, 'vitis_ws');
+      if (fs.existsSync(wsDir)) {
+        try {
+          fs.rmSync(wsDir, { recursive: true, force: true });
+          append(`[CLEAN] Wiped stale vitis_ws/ before BSP regeneration`);
+        } catch (err) {
+          append(`[WARN] Could not wipe vitis_ws/: ${(err as Error).message}`);
+        }
+      }
+      const staleFsbl = path.join(artifactDir, 'build', 'fsbl.elf');
+      if (fs.existsSync(staleFsbl)) {
+        try { fs.unlinkSync(staleFsbl); } catch { /* ignore */ }
       }
       append(`[EXEC] ${status.tools.xsct.path} vitis_build.tcl (generating FreeRTOS BSP...)`);
       const exitCode = await runSpawnedCommand(
@@ -1816,9 +1948,23 @@ export async function runRealVitisBuild(buildId: number, projectId: number) {
         return;
       }
       try {
-        fs.writeFileSync(bspHashPath, vitisTclHash, 'utf8');
+        fs.writeFileSync(
+          bspMetaPath,
+          JSON.stringify(
+            {
+              vitisTclHash,
+              xsaSha256,
+              xsaSize: xsaStat.size,
+              xsaMtime,
+              updatedAt: new Date().toISOString(),
+            } satisfies VitisBspMeta,
+            null,
+            2
+          ),
+          'utf8'
+        );
       } catch {
-        // ignore optional hash write error
+        // ignore optional meta write error
       }
       append(`[BSP] Ready: include=${bsp.includeDir} | lib=${bsp.libDir} | libs=${bsp.libs.join(',')}`);
     }
@@ -2272,6 +2418,7 @@ end = .;
             psHash: psHashes.psHash,
             hwHash: psHashes.hwHash,
             xsaMtime,
+            xsaSha256,
             succeeded: true,
             updatedAt: new Date().toISOString(),
           } satisfies VitisCacheManifest,
