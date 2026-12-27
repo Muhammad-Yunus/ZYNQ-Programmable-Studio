@@ -16,7 +16,11 @@ async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
   });
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
-    const baseMsg = body.error || `Request failed (${res.status})`;
+    const baseMsg =
+      body.error ||
+      (res.status === 404 && url.includes('/debug/')
+        ? `Debug endpoint not found (404): ${url}. Restart the Node backend server (stop old process on port 3000, then run npm run dev / npm start) so new /api/projects/:id/debug/* routes are loaded.`
+        : `Request failed (${res.status})`);
     const withTrace = body.traceId ? `${baseMsg} [trace:${body.traceId}]` : baseMsg;
     throw new Error(withTrace);
   }

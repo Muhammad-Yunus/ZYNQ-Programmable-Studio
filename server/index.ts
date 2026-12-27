@@ -1695,3 +1695,13 @@ apiRouter.post('/projects/:id/debug/ila/capture', async (req, res) => {
     res.status(500).json({ error: `ILA capture error: ${(err as Error).message}` });
   }
 });
+
+// Ensure unknown /api/* routes always return structured JSON (never raw Express HTML 404)
+apiRouter.use((req, res) => {
+  const traceId = getTraceId(req);
+  serverLog('WARN', 'API_404', `Endpoint not found: ${req.method} /api${req.path}`, { traceId });
+  res.status(404).json({
+    error: `API endpoint not found: ${req.method} /api${req.path}`,
+    traceId,
+  });
+});
