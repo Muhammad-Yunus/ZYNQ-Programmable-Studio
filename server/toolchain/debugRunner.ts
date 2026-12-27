@@ -376,6 +376,76 @@ function decodeEnet0Regs(netCtrl: number, netCfg: number, netSr: number): Decode
   ];
 }
 
+function decodeSlcrRegs(
+  mio24: number,
+  mio25: number,
+  uartClk: number,
+  gem0Clk: number,
+  fpga0Clk: number,
+  lvlShftr: number,
+  fpgaRst: number
+): DecodedRegister[] {
+  const mio24L3 = (mio24 >>> 5) & 0x7;
+  const mio24Tri = (mio24 & 0x1) !== 0;
+  const mio24Ok = mio24L3 === 0x7 && !mio24Tri;
+
+  const mio25L3 = (mio25 >>> 5) & 0x7;
+  const mio25Tri = (mio25 & 0x1) !== 0;
+  const mio25Ok = mio25L3 === 0x7;
+
+  const uart1ClkOn = (uartClk & 0x2) !== 0;
+  const gem0ClkOn = (gem0Clk & 0x1) !== 0;
+  const gem0SrcEmio = ((gem0Clk >>> 6) & 0x1) !== 0;
+  const fclk0Div0 = (fpga0Clk >>> 8) & 0x3f;
+  const fclk0Div1 = (fpga0Clk >>> 20) & 0x3f;
+  const psPlShifterOn = (lvlShftr & 0xf) !== 0;
+  const fpga0ResetHeld = (fpgaRst & 0x1) !== 0;
+
+  return [
+    {
+      name: 'SLCR MIO24 (UART1 TX) / MIO25 (UART1 RX)',
+      address: '0xF8000760',
+      rawHex: `${formatHex32(mio24)} / ${formatHex32(mio25)}`,
+      fields: [
+        {
+          label: 'MIO24 TX Mux',
+          value: mio24Ok ? 'UART1 OUT (L3=7, TRI=0)' : `L3=${mio24L3}, TRI=${mio24Tri ? 1 : 0}`,
+          tone: mio24Ok ? 'ok' : 'err',
+        },
+        {
+          label: 'MIO25 RX Mux',
+          value: mio25Ok ? `UART1 IN (L3=7, TRI=${mio25Tri ? 1 : 0})` : `L3=${mio25L3}, TRI=${mio25Tri ? 1 : 0}`,
+          tone: mio25Ok ? 'ok' : 'err',
+        },
+      ],
+    },
+    {
+      name: 'SLCR Clocks & PL Bridge',
+      address: '0xF8000154',
+      rawHex: `UART=${formatHex32(uartClk)} GEM0=${formatHex32(gem0Clk)}`,
+      fields: [
+        { label: 'UART1 CLK', value: uart1ClkOn ? 'ON' : 'OFF', tone: uart1ClkOn ? 'ok' : 'err' },
+        {
+          label: 'GEM0 CLK',
+          value: `${gem0ClkOn ? 'ON' : 'OFF'} (${gem0SrcEmio ? 'EMIO' : 'PLL'})`,
+          tone: gem0ClkOn ? 'ok' : 'err',
+        },
+        { label: 'FPGA0 Div', value: `${fclk0Div0}/${fclk0Div1} (${formatHex32(fpga0Clk)})`, tone: 'neutral' },
+        {
+          label: 'LVL_SHFTR_EN',
+          value: `${formatHex32(lvlShftr)} (${psPlShifterOn ? 'ON' : 'OFF'})`,
+          tone: psPlShifterOn ? 'ok' : 'err',
+        },
+        {
+          label: 'FPGA_RST_CTRL',
+          value: `${formatHex32(fpgaRst)} (${fpga0ResetHeld ? 'IN RESET' : 'RELEASED'})`,
+          tone: fpga0ResetHeld ? 'err' : 'ok',
+        },
+      ],
+    },
+  ];
+}
+
 function parseWordList(rawText: string): Array<{ address: string; hex: string; uint32: number }> {
   const out: Array<{ address: string; hex: string; uint32: number }> = [];
   for (const line of rawText.split(/\r?\n/)) {
@@ -684,9 +754,9 @@ catch {puts [bt]}
 puts "ZDBG_BT_END"
 
 puts "ZDBG_DMA_START"
-catch {puts [mrd ${formatHex32(dmaBase + 0x30)} 1]}
-catch {puts [mrd ${formatHex32(dmaBase + 0x34)} 1]}
-catch {puts [mrd ${formatHex32(dmaBase + 0x58)} 1]}
+if {[catch {puts [mrd ${formatHex32(dmaBase + 0x30)} 1]} err]} { puts "DMA_ERR:${formatHex32(dmaBase + 0x30)}: $err" }
+if {[catch {puts [mrd ${formatHex32(dmaBase + 0x34)} 1]} err]} { puts "DMA_ERR:${formatHex32(dmaBase + 0x34)}: $err" }
+if {[catch {puts [mrd ${formatHex32(dmaBase + 0x58)} 1]} err]} { puts "DMA_ERR:${formatHex32(dmaBase + 0x58)}: $err" }
 puts "ZDBG_DMA_END"
 
 puts "ZDBG_UART_START"
@@ -702,6 +772,16 @@ catch {puts [mrd 0xE000B000 1]}
 catch {puts [mrd 0xE000B004 1]}
 catch {puts [mrd 0xE000B008 1]}
 puts "ZDBG_ENET_END"
+
+puts "ZDBG_SLCR_START"
+catch {puts [mrd 0xF8000760 1]}
+catch {puts [mrd 0xF8000764 1]}
+catch {puts [mrd 0xF8000154 1]}
+catch {puts [mrd 0xF8000140 1]}
+catch {puts [mrd 0xF8000170 1]}
+catch {puts [mrd 0xF8000900 1]}
+catch {puts [mrd 0xF8000240 1]}
+puts "ZDBG_SLCR_END"
 
 puts "ZDBG_CMA_START"
 catch {puts [mrd ${formatHex32(cmaBase)} 64]}
@@ -792,16 +872,35 @@ puts "ZDBG_DONE"
   const location = registers.pc ? resolvedList[0] || null : null;
   const backtrace = registers.pc ? resolvedList.slice(1) : resolvedList;
 
-  // Decode DMA, UART1, ENET0
-  const dmaWords = parseWordList(extractSection('DMA'));
+  // Decode DMA, UART1, ENET0, SLCR
+  const dmaSection = extractSection('DMA');
+  const dmaWords = parseWordList(dmaSection);
+  const dmaErrLines = dmaSection
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.startsWith('DMA_ERR:'));
   const uartWords = parseWordList(extractSection('UART'));
   const enetWords = parseWordList(extractSection('ENET'));
+  const slcrWords = parseWordList(extractSection('SLCR'));
   const cmaWords = parseWordList(extractSection('CMA'));
   const irqWords = parseWordList(extractSection('IRQ'));
 
   const decodedRegs: DecodedRegister[] = [];
   if (dmaWords.length >= 3) {
     decodedRegs.push(...decodeAxiDmaS2mm(dmaBase, dmaWords[0].uint32, dmaWords[1].uint32, dmaWords[2].uint32));
+  } else if (dmaNode) {
+    decodedRegs.push({
+      name: `AXI_DMA (${formatHex32(dmaBase)}) — UNREACHABLE`,
+      address: formatHex32(dmaBase + 0x30),
+      rawHex: 'READ ERROR',
+      fields: [
+        {
+          label: 'XSCT Error',
+          value: dmaErrLines[0]?.replace(/^DMA_ERR:/, '').trim() || 'Empty response (bus error / PL clock off / XSA mismatch)',
+          tone: 'err',
+        },
+      ],
+    });
   }
   if (uartWords.length >= 5) {
     decodedRegs.push(
@@ -810,6 +909,19 @@ puts "ZDBG_DONE"
   }
   if (enetWords.length >= 3) {
     decodedRegs.push(...decodeEnet0Regs(enetWords[0].uint32, enetWords[1].uint32, enetWords[2].uint32));
+  }
+  if (slcrWords.length >= 7) {
+    decodedRegs.push(
+      ...decodeSlcrRegs(
+        slcrWords[0].uint32,
+        slcrWords[1].uint32,
+        slcrWords[2].uint32,
+        slcrWords[3].uint32,
+        slcrWords[4].uint32,
+        slcrWords[5].uint32,
+        slcrWords[6].uint32
+      )
+    );
   }
 
   // Extract 16-bit signed/unsigned CMA waveform samples
@@ -883,6 +995,18 @@ puts "ZDBG_DONE"
     diagnosisSeverity = 'error';
     diagnosisSummary = 'PS_lwIP_TCP_Stack ada, tetapi blok EMIO_GMII belum dipasang sehingga pin PHY Ethernet IP101GA & MDIO W15/Y14 tidak terhubung.';
     recommendations.push('Tambahkan blok EMIO_GMII ke skematik, lalu Rebuild Bitstream (Full) dan Build C/C++ SDK.');
+  } else if (magicValid && (stageCode === 0x42 || /calling xemac_add\(\)/i.test(logText)) && enetWords.length >= 1 && enetWords[0].uint32 === 0) {
+    diagnosisTitle = 'MACET di Dalam xemac_add() — ENET0 Belum Terinisialisasi';
+    diagnosisSeverity = 'error';
+    diagnosisSummary = `Flight Recorder berhenti di stage XEMAC_ADD (0x42) dengan ENET0 NWCTRL=0x00000000 (TX/RX/MDIO OFF). ${dmaWords.length < 3 ? 'AXI DMA juga tidak merespons — indikasi kuat bitstream/XSA belum sinkron atau clock/reset PL belum aktif.' : 'Periksa blok EMIO_GMII, MDIO W15/Y14, dan autonegotiation PHY IP101GA.'}`;
+    recommendations.push(
+      'Cek fungsi tepat tempat CPU berhenti dengan: arm-none-eabi-addr2line -f -C -e build\\ebaz_freertos.elf ' +
+        [registers.pc, ...btAddrs.slice(0, 3)].filter(Boolean).join(' ')
+    );
+    recommendations.push('Pastikan blok EMIO_GMII (MDIO W15/Y14) ada di skematik, lalu Rebuild Bitstream (Full) + Build C/C++ SDK agar .bit/.xsa/.elf sinkron.');
+    if (dmaWords.length < 3) {
+      recommendations.push(`AXI DMA (${formatHex32(dmaBase)}) gagal dibaca via JTAG${dmaErrLines[0] ? ` (${dmaErrLines[0].replace(/^DMA_ERR:/, '').trim()})` : ''} — cek LVL_SHFTR_EN (0xF8000900) dan FPGA_RST_CTRL (0xF8000240).`);
+    }
   } else if (lastErr === 2) {
     diagnosisTitle = 'ERROR: xemac_add() Gagal Menginisialisasi ENET0';
     diagnosisSeverity = 'error';
@@ -906,6 +1030,35 @@ puts "ZDBG_DONE"
 
   if (uartWords.length >= 1 && (uartWords[0].uint32 & 0x10) === 0) {
     recommendations.push('Register PS7 UART1 TX sedang NONAKTIF — rebuild bitstream & XSA terbaru dengan UART1 MIO 24..25.');
+  }
+  if (slcrWords.length >= 7) {
+    const mio24 = slcrWords[0].uint32;
+    const mio25 = slcrWords[1].uint32;
+    const uartClk = slcrWords[2].uint32;
+    const gem0Clk = slcrWords[3].uint32;
+    const lvlShftr = slcrWords[5].uint32;
+    const fpgaRst = slcrWords[6].uint32;
+    if (((mio24 >>> 5) & 0x7) !== 0x7 || (mio24 & 0x1) !== 0) {
+      recommendations.push(`SLCR MIO24 (${formatHex32(mio24)}) BUKAN UART1 TX output — jalankan ps7_init.tcl dari XSA terbaru (Rebuild Full).`);
+    }
+    if (((mio25 >>> 5) & 0x7) !== 0x7) {
+      recommendations.push(`SLCR MIO25 (${formatHex32(mio25)}) BUKAN UART1 RX — cek mapping MIO 24..25 di XSA.`);
+    }
+    if ((uartClk & 0x2) === 0) {
+      recommendations.push(`SLCR UART_CLK_CTRL (${formatHex32(uartClk)}) menunjukkan clock UART1 OFF.`);
+    }
+    if ((gem0Clk & 0x1) === 0) {
+      recommendations.push(`SLCR GEM0_CLK_CTRL (${formatHex32(gem0Clk)}) menunjukkan clock ENET0 OFF.`);
+    }
+    if ((lvlShftr & 0xf) === 0) {
+      recommendations.push(`SLCR LVL_SHFTR_EN=${formatHex32(lvlShftr)} (OFF) — jembatan PS-PL mati sehingga akses AXI DMA gagal.`);
+    }
+    if ((fpgaRst & 0x1) !== 0) {
+      recommendations.push(`SLCR FPGA_RST_CTRL=${formatHex32(fpgaRst)} — logika PL masih ditahan dalam kondisi RESET.`);
+    }
+  }
+  if (dmaNode && dmaWords.length < 3 && stageCode !== 0x42) {
+    recommendations.push(`AXI DMA (${formatHex32(dmaBase)}) tidak merespons via JTAG${dmaErrLines[0] ? `: ${dmaErrLines[0].replace(/^DMA_ERR:/, '').trim()}` : ''}. Pastikan bitstream & XSA sinkron.`);
   }
 
   // Per-block health overlay
@@ -938,19 +1091,25 @@ puts "ZDBG_DONE"
         detail = 'Waiting network init';
       }
     } else if (n.type === 'dma_controller' || n.type === 'axi_vdma') {
-      const sr = dmaWords[1]?.uint32 ?? 0;
-      if ((sr & 0x70) !== 0) {
+      if (dmaWords.length < 3) {
         state = 'fault';
-        badge = 'DMA ERR';
-        detail = `S2MM_DMASR=${formatHex32(sr)}`;
-      } else if (dmaWords.length >= 2 && (sr & 0x1) === 0) {
-        state = 'ok';
-        badge = 'DMA RUN';
-        detail = `len=${dmaWords[2]?.uint32 ?? 0}B`;
-      } else if (dmaWords.length >= 2) {
-        state = 'wait';
-        badge = 'HALTED';
-        detail = `S2MM_DMASR=${formatHex32(sr)}`;
+        badge = 'AXI ERR';
+        detail = dmaErrLines[0]?.replace(/^DMA_ERR:/, '').trim() || `No response @ ${formatHex32(dmaBase)}`;
+      } else {
+        const sr = dmaWords[1]?.uint32 ?? 0;
+        if ((sr & 0x70) !== 0) {
+          state = 'fault';
+          badge = 'DMA ERR';
+          detail = `S2MM_DMASR=${formatHex32(sr)}`;
+        } else if ((sr & 0x1) === 0) {
+          state = 'ok';
+          badge = 'DMA RUN';
+          detail = `len=${dmaWords[2]?.uint32 ?? 0}B`;
+        } else {
+          state = 'wait';
+          badge = 'HALTED';
+          detail = `S2MM_DMASR=${formatHex32(sr)}`;
+        }
       }
     } else if (n.type === 'memory_cma' || n.type === 'ps_framebuf') {
       const nonZero = cmaSamples.some((v) => v !== 0);
